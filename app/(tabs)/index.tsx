@@ -15,6 +15,7 @@ export default function LineupScreen() {
     shows,
     scheduledIds,
     loading,
+    isRefreshingScheduledIds,
     handleToggle,
   } = useLineup(festival.id, ALL_DAYS);
 
@@ -43,6 +44,7 @@ export default function LineupScreen() {
             show={item}
             isScheduled={scheduledIds.has(item.id)}
             onToggle={handleToggle}
+            toggleDisabled={isRefreshingScheduledIds}
           />
         )}
         contentContainerStyle={styles.list}

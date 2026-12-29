@@ -9,6 +9,7 @@ interface ShowCardProps {
   show: Show;
   isScheduled: boolean;
   onToggle: (showId: number) => void;
+  toggleDisabled?: boolean;
 }
 
 function openYouTubeMusic(artist: string) {
@@ -16,7 +17,12 @@ function openYouTubeMusic(artist: string) {
   Linking.openURL(`https://music.youtube.com/search?q=${query}`);
 }
 
-export function ShowCard({ show, isScheduled, onToggle }: ShowCardProps) {
+export function ShowCard({
+  show,
+  isScheduled,
+  onToggle,
+  toggleDisabled = false,
+}: ShowCardProps) {
   return (
     <View style={styles.card}>
       <View style={styles.timeColumn}>
@@ -51,8 +57,13 @@ export function ShowCard({ show, isScheduled, onToggle }: ShowCardProps) {
         </Pressable>
       </View>
       <Pressable
-        style={[styles.toggleButton, isScheduled && styles.toggleButtonActive]}
+        style={[
+          styles.toggleButton,
+          isScheduled && styles.toggleButtonActive,
+          toggleDisabled && styles.toggleButtonDisabled,
+        ]}
         onPress={() => onToggle(show.id)}
+        disabled={toggleDisabled}
         hitSlop={8}
       >
         <Ionicons
@@ -131,5 +142,8 @@ const styles = StyleSheet.create({
   },
   toggleButtonActive: {
     opacity: 1,
+  },
+  toggleButtonDisabled: {
+    opacity: 0.5,
   },
 });

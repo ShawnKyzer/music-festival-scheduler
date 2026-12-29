@@ -30,6 +30,7 @@ function depsChanged(prev: unknown[] | undefined, next: unknown[] | undefined): 
  */
 function createHookRuntime() {
   const states: unknown[] = [];
+  const refs: Array<{ current: unknown }> = [];
   const callbacks: CallbackSlot[] = [];
   const effects: EffectSlot[] = [];
   let cursor = 0;
@@ -56,19 +57,18 @@ function createHookRuntime() {
       pendingEffects = [];
       try {
         renderFn();
+        const effectsToRun = pendingEffects;
+        pendingEffects = [];
+        for (const eff of effectsToRun) {
+          const prev = effects[eff.index];
+          if (prev?.cleanup) {
+            prev.cleanup();
+          }
+          const cleanup = eff.cb();
+          effects[eff.index] = { deps: eff.deps, cleanup };
+        }
       } finally {
         isRendering = false;
-      }
-
-      const effectsToRun = pendingEffects;
-      pendingEffects = [];
-      for (const eff of effectsToRun) {
-        const prev = effects[eff.index];
-        if (prev?.cleanup) {
-          prev.cleanup();
-        }
-        const cleanup = eff.cb();
-        effects[eff.index] = { deps: eff.deps, cleanup };
       }
     } while (needsRerender);
   }
@@ -86,6 +86,14 @@ function createHookRuntime() {
       runRenderCycle();
     };
     return [states[idx] as T, setState];
+  }
+
+  function useRef<T>(initial: T): { current: T } {
+    const idx = cursor++;
+    if (!(idx in refs)) {
+      refs[idx] = { current: initial };
+    }
+    return refs[idx] as { current: T };
   }
 
   function useCallback<T extends Function>(fn: T, deps: unknown[]): T {
@@ -141,7 +149,7 @@ function createHookRuntime() {
   }
 
   return {
-    reactMock: { useState, useCallback, useEffect },
+    reactMock: { useState, useRef, useCallback, useEffect },
     expoRouterMock: { useFocusEffect },
     mount<T>(fn: () => T) {
       let latest!: T;
@@ -186,6 +194,7 @@ let runtime = createHookRuntime();
 
 jest.mock('react', () => ({
   useState: (...args: unknown[]) => (runtime.reactMock.useState as Function)(...args),
+  useRef: (...args: unknown[]) => (runtime.reactMock.useRef as Function)(...args),
   useCallback: (...args: unknown[]) => (runtime.reactMock.useCallback as Function)(...args),
   useEffect: (...args: unknown[]) => (runtime.reactMock.useEffect as Function)(...args),
 }));
@@ -386,6 +395,129 @@ describe('useLineup', () => {
     await flushPromises();
     expect(mockGetScheduledShowIds).toHaveBeenCalledWith(2);
     expect(hook.current.scheduledIds.has(SHOW_FESTIVAL_2.id)).toBe(true);
+    hook.unmount();
+  });
+
+  it('gates handleToggle while a deferred focus refresh is pending and allows re-adding after it resolves', async () => {
+    const hook = runtime.mount<UseLineupResult>(() => useLineup(1));
+    await flushPromises();
+    expect(hook.current.isRefreshingScheduledIds).toBe(false);
+
+    // Add SHOW_1, then remove it externally while Lineup is blurred
+    await hook.current.handleToggle(SHOW_1.id);
+    expect(hook.current.scheduledIds.has(SHOW_1.id)).toBe(true);
+    const staleToggle = hook.current.handleToggle;
+
+    hook.blur();
+    scheduledInDb.get(1)!.delete(SHOW_1.id);
+
+    // Defer the focus refresh query
+    let resolveRefresh!: (ids: Set<number>) => void;
+    mockGetScheduledShowIds.mockImplementationOnce(
+      () =>
+        new Promise<Set<number>>((resolve) => {
+          resolveRefresh = resolve;
+        })
+    );
+
+    hook.focus();
+    expect(hook.current.isRefreshingScheduledIds).toBe(true);
+
+    // Tapping before the refresh resolves must be ignored (no redundant delete)
+    mockAddToSchedule.mockClear();
+    mockRemoveFromSchedule.mockClear();
+    await staleToggle(SHOW_1.id);
+    await hook.current.handleToggle(SHOW_1.id);
+    expect(mockRemoveFromSchedule).not.toHaveBeenCalled();
+    expect(mockAddToSchedule).not.toHaveBeenCalled();
+
+    // Once the refresh resolves, the stale checkmark clears and toggling re-adds SHOW_1
+    resolveRefresh(new Set(scheduledInDb.get(1)));
+    await flushPromises();
+
+    expect(hook.current.isRefreshingScheduledIds).toBe(false);
+    expect(hook.current.scheduledIds.has(SHOW_1.id)).toBe(false);
+
+    await hook.current.handleToggle(SHOW_1.id);
+    expect(mockRemoveFromSchedule).not.toHaveBeenCalled();
+    expect(mockAddToSchedule).toHaveBeenCalledWith(SHOW_1.id);
+    expect(hook.current.scheduledIds.has(SHOW_1.id)).toBe(true);
+    hook.unmount();
+  });
+
+  it('prevents an older in-flight focus read from overwriting a completed toggle', async () => {
+    const hook = runtime.mount<UseLineupResult>(() => useLineup(1));
+    await flushPromises();
+    expect(hook.current.isRefreshingScheduledIds).toBe(false);
+
+    // Start an in-flight toggle mutation before refocus
+    let resolveAdd!: () => void;
+    mockAddToSchedule.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveAdd = () => {
+            scheduledInDb.get(1)!.add(SHOW_1.id);
+            resolve();
+          };
+        })
+    );
+    const togglePromise = hook.current.handleToggle(SHOW_1.id);
+
+    // Focus refresh starts while the toggle write is still pending and reads stale data
+    let resolveStaleRead!: (ids: Set<number>) => void;
+    mockGetScheduledShowIds.mockImplementationOnce(
+      () =>
+        new Promise<Set<number>>((resolve) => {
+          resolveStaleRead = resolve;
+        })
+    );
+
+    hook.blur();
+    hook.focus();
+    expect(hook.current.isRefreshingScheduledIds).toBe(true);
+
+    // Toggle completes before the stale read resolves
+    resolveAdd();
+    await togglePromise;
+    expect(hook.current.scheduledIds.has(SHOW_1.id)).toBe(true);
+
+    // Stale read resolves with pre-mutation snapshot and must not overwrite the toggle
+    resolveStaleRead(new Set());
+    await flushPromises();
+
+    expect(hook.current.scheduledIds.has(SHOW_1.id)).toBe(true);
+    expect(hook.current.isRefreshingScheduledIds).toBe(false);
+    hook.unmount();
+  });
+
+  it('prevents a superseded deferred read from overwriting a later completed toggle', async () => {
+    let resolveFirstRead!: (ids: Set<number>) => void;
+    mockGetScheduledShowIds.mockImplementationOnce(
+      () =>
+        new Promise<Set<number>>((resolve) => {
+          resolveFirstRead = resolve;
+        })
+    );
+
+    const hook = runtime.mount<UseLineupResult>(() => useLineup(1));
+    expect(hook.current.isRefreshingScheduledIds).toBe(true);
+
+    // Blur cancels the first read; refocus runs a second read that resolves immediately
+    hook.blur();
+    hook.focus();
+    await flushPromises();
+    expect(hook.current.isRefreshingScheduledIds).toBe(false);
+
+    // User toggles SHOW_1 after the second read settles
+    await hook.current.handleToggle(SHOW_1.id);
+    expect(hook.current.scheduledIds.has(SHOW_1.id)).toBe(true);
+
+    // First (older) in-flight read resolves late with stale empty set
+    resolveFirstRead(new Set());
+    await flushPromises();
+
+    expect(hook.current.scheduledIds.has(SHOW_1.id)).toBe(true);
+    expect(hook.current.isRefreshingScheduledIds).toBe(false);
     hook.unmount();
   });
 });

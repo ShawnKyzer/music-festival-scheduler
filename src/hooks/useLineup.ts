@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 import {
   getFestivalDays,
@@ -17,6 +17,7 @@ export interface UseLineupResult {
   shows: Show[];
   scheduledIds: Set<number>;
   loading: boolean;
+  isRefreshingScheduledIds: boolean;
   handleToggle: (showId: number) => Promise<void>;
 }
 
@@ -26,6 +27,16 @@ export function useLineup(festivalId: number, allDays: string = 'all'): UseLineu
   const [shows, setShows] = useState<Show[]>([]);
   const [scheduledIds, setScheduledIds] = useState<Set<number>>(new Set());
   const [loading, setLoading] = useState(true);
+  const [isRefreshingScheduledIds, setIsRefreshingScheduledIds] = useState(true);
+
+  const festivalIdRef = useRef(festivalId);
+  festivalIdRef.current = festivalId;
+
+  const scheduledIdsRef = useRef<Set<number>>(scheduledIds);
+  const isRefreshingRef = useRef(true);
+  const refreshSeqRef = useRef(0);
+  const mutationSeqRef = useRef(0);
+  const pendingTogglesRef = useRef<Set<number>>(new Set());
 
   useEffect(() => {
     let cancelled = false;
@@ -60,33 +71,67 @@ export function useLineup(festivalId: number, allDays: string = 'all'): UseLineu
   useFocusEffect(
     useCallback(() => {
       let cancelled = false;
+      const refreshSeq = ++refreshSeqRef.current;
+      const startMutationSeq = mutationSeqRef.current;
+      isRefreshingRef.current = true;
+      setIsRefreshingScheduledIds(true);
+
       (async () => {
-        const ids = await getScheduledShowIds(festivalId);
-        if (cancelled) return;
-        setScheduledIds(ids);
+        try {
+          const ids = await getScheduledShowIds(festivalId);
+          if (cancelled || refreshSeq !== refreshSeqRef.current) return;
+          if (mutationSeqRef.current !== startMutationSeq) return;
+          scheduledIdsRef.current = ids;
+          setScheduledIds(ids);
+        } finally {
+          if (!cancelled && refreshSeq === refreshSeqRef.current) {
+            isRefreshingRef.current = false;
+            setIsRefreshingScheduledIds(false);
+          }
+        }
       })();
+
       return () => {
         cancelled = true;
+        refreshSeqRef.current += 1;
       };
     }, [festivalId])
   );
 
-  const handleToggle = useCallback(
-    async (showId: number) => {
-      if (scheduledIds.has(showId)) {
+  const handleToggle = useCallback(async (showId: number) => {
+    if (isRefreshingRef.current || pendingTogglesRef.current.has(showId)) {
+      return;
+    }
+
+    const activeFestivalId = festivalIdRef.current;
+    const wasScheduled = scheduledIdsRef.current.has(showId);
+    pendingTogglesRef.current.add(showId);
+    mutationSeqRef.current += 1;
+
+    try {
+      if (wasScheduled) {
         await removeFromSchedule(showId);
-        setScheduledIds((prev) => {
-          const next = new Set(prev);
-          next.delete(showId);
-          return next;
-        });
       } else {
         await addToSchedule(showId);
-        setScheduledIds((prev) => new Set(prev).add(showId));
       }
-    },
-    [scheduledIds]
-  );
+
+      if (festivalIdRef.current !== activeFestivalId) {
+        return;
+      }
+
+      mutationSeqRef.current += 1;
+      const next = new Set(scheduledIdsRef.current);
+      if (wasScheduled) {
+        next.delete(showId);
+      } else {
+        next.add(showId);
+      }
+      scheduledIdsRef.current = next;
+      setScheduledIds(next);
+    } finally {
+      pendingTogglesRef.current.delete(showId);
+    }
+  }, []);
 
   return {
     days,
@@ -95,6 +140,7 @@ export function useLineup(festivalId: number, allDays: string = 'all'): UseLineu
     shows,
     scheduledIds,
     loading,
+    isRefreshingScheduledIds,
     handleToggle,
   };
 }
