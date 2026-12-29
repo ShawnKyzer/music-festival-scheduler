@@ -16,15 +16,29 @@ export function getDatabase(): Promise<SQLite.SQLiteDatabase> {
   // Cache the in-flight promise, not just the resolved handle, so concurrent
   // callers at startup share a single open + schema init. Otherwise each would
   // see a null handle and race to openDatabaseAsync/CREATE TABLE, which crashes
-  // native prepareAsync with a NullPointerException.
+  // native prepareAsync with a NullPointerException. Clear the cache on failure
+  // so subsequent callers can retry.
   if (!dbPromise) {
-    dbPromise = (async () => {
+    const attempt = (async () => {
       const db = await SQLite.openDatabaseAsync(DB_NAME);
-      await db.execAsync('PRAGMA journal_mode = WAL;');
-      await db.execAsync('PRAGMA foreign_keys = ON;');
-      await initializeSchema(db);
-      return db;
-    })();
+      try {
+        await db.execAsync('PRAGMA journal_mode = WAL;');
+        await db.execAsync('PRAGMA foreign_keys = ON;');
+        await initializeSchema(db);
+        return db;
+      } catch (error) {
+        if (typeof db.closeAsync === 'function') {
+          await db.closeAsync().catch(() => {});
+        }
+        throw error;
+      }
+    })().catch((error) => {
+      if (dbPromise === attempt) {
+        dbPromise = null;
+      }
+      throw error;
+    });
+    dbPromise = attempt;
   }
   return dbPromise;
 }
