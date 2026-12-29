@@ -54,6 +54,11 @@ export function ShowCard({ show, isScheduled, onToggle }: ShowCardProps) {
         style={[styles.toggleButton, isScheduled && styles.toggleButtonActive]}
         onPress={() => onToggle(show.id)}
         hitSlop={8}
+        accessibilityRole="button"
+        accessibilityLabel={`${isScheduled ? 'Remove' : 'Add'} ${show.artist} ${
+          isScheduled ? 'from schedule' : 'to schedule'
+        }`}
+        accessibilityState={{ selected: isScheduled }}
       >
         <Ionicons
           name={isScheduled ? 'checkmark-circle' : 'add-circle-outline'}
