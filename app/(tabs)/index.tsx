@@ -1,76 +1,22 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React from 'react';
 import { View, FlatList, Text, StyleSheet, ActivityIndicator } from 'react-native';
 import { ShowCard } from '../../src/components/ShowCard';
 import { DaySelector, ALL_DAYS } from '../../src/components/DaySelector';
 import { Colors } from '../../src/constants/theme';
 import { useFestival } from '../../src/context/FestivalContext';
-import {
-  getFestivalDays,
-  getAllShows,
-  getShowsByDay,
-  getScheduledShowIds,
-  addToSchedule,
-  removeFromSchedule,
-} from '../../src/db/queries';
-import type { Show } from '../../src/types';
+import { useLineup } from '../../src/hooks/useLineup';
 
 export default function LineupScreen() {
   const { festival } = useFestival();
-  const [days, setDays] = useState<string[]>([]);
-  const [selectedDay, setSelectedDay] = useState<string>(ALL_DAYS);
-  const [shows, setShows] = useState<Show[]>([]);
-  const [scheduledIds, setScheduledIds] = useState<Set<number>>(new Set());
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    setSelectedDay(ALL_DAYS);
-    (async () => {
-      const festivalDays = await getFestivalDays(festival.id);
-      if (cancelled) return;
-      setDays(festivalDays);
-      setLoading(false);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [festival.id]);
-
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const [dayShows, ids] = await Promise.all([
-        selectedDay === ALL_DAYS
-          ? getAllShows(festival.id)
-          : getShowsByDay(festival.id, selectedDay),
-        getScheduledShowIds(festival.id),
-      ]);
-      if (cancelled) return;
-      setShows(dayShows);
-      setScheduledIds(ids);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [festival.id, selectedDay]);
-
-  const handleToggle = useCallback(
-    async (showId: number) => {
-      if (scheduledIds.has(showId)) {
-        await removeFromSchedule(showId);
-        setScheduledIds((prev) => {
-          const next = new Set(prev);
-          next.delete(showId);
-          return next;
-        });
-      } else {
-        await addToSchedule(showId);
-        setScheduledIds((prev) => new Set(prev).add(showId));
-      }
-    },
-    [scheduledIds]
-  );
+  const {
+    days,
+    selectedDay,
+    setSelectedDay,
+    shows,
+    scheduledIds,
+    loading,
+    handleToggle,
+  } = useLineup(festival.id, ALL_DAYS);
 
   if (loading) {
     return (
