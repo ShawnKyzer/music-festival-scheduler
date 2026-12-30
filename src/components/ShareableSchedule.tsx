@@ -1,7 +1,21 @@
-import React, { forwardRef } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import React, { forwardRef, useMemo } from 'react';
+import {
+  View,
+  Text,
+  StyleSheet,
+  PixelRatio,
+  type LayoutChangeEvent,
+} from 'react-native';
 import { Colors } from '../constants/theme';
 import { formatDateRange, formatSetTime } from '../utils/format';
+import {
+  MAX_SHARE_SHOWS,
+  getShareLayoutWidth,
+  getShareMaxLayoutHeight,
+  limitShareSections,
+  normalizePixelRatio,
+  scaleShareDimension,
+} from '../utils/shareImage';
 import type { Festival, ScheduleEntry } from '../types';
 
 interface Section {
@@ -13,10 +27,26 @@ interface ShareableScheduleProps {
   festival: Festival;
   sections: Section[];
   dayFilter?: string | null;
+  onLayout?: (event: LayoutChangeEvent) => void;
+  maxShows?: number;
+  pixelRatio?: number;
 }
 
 export const ShareableSchedule = forwardRef<View, ShareableScheduleProps>(
-  function ShareableSchedule({ festival, sections, dayFilter }, ref) {
+  function ShareableSchedule(
+    { festival, sections, dayFilter, onLayout, maxShows = MAX_SHARE_SHOWS, pixelRatio },
+    ref
+  ) {
+    const dpr = normalizePixelRatio(pixelRatio ?? PixelRatio.get());
+    const styles = useMemo(() => createStyles(dpr), [dpr]);
+
+    const { sections: visibleSections, omittedCount } = useMemo(
+      () => limitShareSections(sections, maxShows),
+      [sections, maxShows]
+    );
+
+    const canFilterByDay = !dayFilter && sections.length > 1;
+
     const dayLabel = dayFilter
       ? new Date(dayFilter + 'T12:00:00').toLocaleDateString([], {
           weekday: 'long',
@@ -30,54 +60,85 @@ export const ShareableSchedule = forwardRef<View, ShareableScheduleProps>(
         ref={ref}
         style={styles.container}
         collapsable={false}
+        onLayout={onLayout}
       >
         {/* Branded Header */}
         <View style={styles.header}>
-          <Text style={styles.headerTitle}>{festival.name.toUpperCase()}</Text>
-          <Text style={styles.headerSubtitle}>
+          <Text allowFontScaling={false} style={styles.headerTitle}>
+            {festival.name.toUpperCase()}
+          </Text>
+          <Text allowFontScaling={false} style={styles.headerSubtitle}>
             {formatDateRange(festival.startDate, festival.endDate)} · {festival.city}
           </Text>
           {dayLabel && (
-            <Text style={styles.headerDay}>{dayLabel}</Text>
+            <Text allowFontScaling={false} style={styles.headerDay}>
+              {dayLabel}
+            </Text>
           )}
           <View style={styles.headerDivider} />
-          <Text style={styles.headerLabel}>MY SCHEDULE</Text>
+          <Text allowFontScaling={false} style={styles.headerLabel}>
+            MY SCHEDULE
+          </Text>
         </View>
 
         {/* Schedule Content */}
-        {sections.map((section) => (
+        {visibleSections.map((section) => (
           <View key={section.title} style={styles.section}>
-            <Text style={styles.sectionTitle}>{section.title}</Text>
+            <Text allowFontScaling={false} style={styles.sectionTitle}>
+              {section.title}
+            </Text>
             {section.data.map((item) => (
               <View key={item.id} style={styles.showRow}>
                 <View style={styles.timeColumn}>
                   {item.startTime ? (
                     <>
-                      <Text style={styles.timeText}>
+                      <Text allowFontScaling={false} style={styles.timeText}>
                         {formatSetTime(item.startTime)}
                       </Text>
-                      <Text style={styles.timeDivider}>–</Text>
-                      <Text style={styles.timeText}>
+                      <Text allowFontScaling={false} style={styles.timeDivider}>
+                        –
+                      </Text>
+                      <Text allowFontScaling={false} style={styles.timeText}>
                         {formatSetTime(item.endTime)}
                       </Text>
                     </>
                   ) : (
-                    <Text style={styles.timeText}>TBA</Text>
+                    <Text allowFontScaling={false} style={styles.timeText}>
+                      TBA
+                    </Text>
                   )}
                 </View>
                 <View style={styles.showDetails}>
-                  <Text style={styles.artistName}>{item.artist}</Text>
-                  <Text style={styles.stageName}>{item.stageName ?? 'Stage TBA'}</Text>
+                  <Text allowFontScaling={false} style={styles.artistName}>
+                    {item.artist}
+                  </Text>
+                  <Text allowFontScaling={false} style={styles.stageName}>
+                    {item.stageName ?? 'Stage TBA'}
+                  </Text>
                 </View>
               </View>
             ))}
           </View>
         ))}
 
+        {/* Truncation notice when schedule exceeds MAX_SHARE_SHOWS */}
+        {omittedCount > 0 && (
+          <View style={styles.truncationBanner}>
+            <Text allowFontScaling={false} style={styles.truncationText}>
+              +{omittedCount} more {omittedCount === 1 ? 'show' : 'shows'} not shown
+            </Text>
+            {canFilterByDay && (
+              <Text allowFontScaling={false} style={styles.truncationSubtext}>
+                Filter by day to share your full schedule
+              </Text>
+            )}
+          </View>
+        )}
+
         {/* Footer */}
         <View style={styles.footer}>
           <View style={styles.footerDivider} />
-          <Text style={styles.footerText}>
+          <Text allowFontScaling={false} style={styles.footerText}>
             Shared from Festival Scheduler
           </Text>
         </View>
@@ -86,113 +147,139 @@ export const ShareableSchedule = forwardRef<View, ShareableScheduleProps>(
   }
 );
 
-const styles = StyleSheet.create({
-  container: {
-    width: 1080,
-    backgroundColor: Colors.background,
-    padding: 48,
-  },
-  header: {
-    alignItems: 'center',
-    marginBottom: 40,
-  },
-  headerTitle: {
-    color: Colors.primary,
-    fontSize: 56,
-    fontWeight: '800',
-    letterSpacing: 4,
-  },
-  headerSubtitle: {
-    color: Colors.textSecondary,
-    fontSize: 28,
-    fontWeight: '500',
-    marginTop: 8,
-  },
-  headerDay: {
-    color: Colors.primaryLight,
-    fontSize: 32,
-    fontWeight: '700',
-    marginTop: 16,
-  },
-  headerDivider: {
-    width: 120,
-    height: 4,
-    backgroundColor: Colors.primary,
-    borderRadius: 2,
-    marginTop: 24,
-  },
-  headerLabel: {
-    color: Colors.text,
-    fontSize: 24,
-    fontWeight: '700',
-    letterSpacing: 2,
-    marginTop: 20,
-  },
-  section: {
-    marginBottom: 32,
-  },
-  sectionTitle: {
-    color: Colors.primaryLight,
-    fontSize: 28,
-    fontWeight: '700',
-    marginBottom: 16,
-    paddingBottom: 8,
-    borderBottomWidth: 2,
-    borderBottomColor: Colors.surfaceLight,
-  },
-  showRow: {
-    flexDirection: 'row',
-    backgroundColor: Colors.surface,
-    borderRadius: 16,
-    padding: 20,
-    marginBottom: 12,
-    alignItems: 'center',
-    borderWidth: 1,
-    borderColor: Colors.border,
-  },
-  timeColumn: {
-    alignItems: 'center',
-    width: 120,
-    marginRight: 20,
-  },
-  timeText: {
-    color: Colors.primaryLight,
-    fontSize: 22,
-    fontWeight: '600',
-  },
-  timeDivider: {
-    color: Colors.textSecondary,
-    fontSize: 16,
-    marginVertical: 2,
-  },
-  showDetails: {
-    flex: 1,
-  },
-  artistName: {
-    color: Colors.text,
-    fontSize: 26,
-    fontWeight: '700',
-    marginBottom: 4,
-  },
-  stageName: {
-    color: Colors.textSecondary,
-    fontSize: 20,
-  },
-  footer: {
-    alignItems: 'center',
-    marginTop: 32,
-    paddingTop: 24,
-  },
-  footerDivider: {
-    width: 80,
-    height: 3,
-    backgroundColor: Colors.surfaceLight,
-    borderRadius: 2,
-    marginBottom: 16,
-  },
-  footerText: {
-    color: Colors.textSecondary,
-    fontSize: 18,
-    fontWeight: '500',
-  },
-});
+function createStyles(pixelRatio: number) {
+  const s = (px: number) => scaleShareDimension(px, pixelRatio);
+
+  return StyleSheet.create({
+    container: {
+      width: getShareLayoutWidth(pixelRatio),
+      maxHeight: getShareMaxLayoutHeight(pixelRatio),
+      overflow: 'hidden',
+      backgroundColor: Colors.background,
+      padding: s(48),
+    },
+    header: {
+      alignItems: 'center',
+      marginBottom: s(40),
+    },
+    headerTitle: {
+      color: Colors.primary,
+      fontSize: s(56),
+      fontWeight: '800',
+      letterSpacing: s(4),
+    },
+    headerSubtitle: {
+      color: Colors.textSecondary,
+      fontSize: s(28),
+      fontWeight: '500',
+      marginTop: s(8),
+    },
+    headerDay: {
+      color: Colors.primaryLight,
+      fontSize: s(32),
+      fontWeight: '700',
+      marginTop: s(16),
+    },
+    headerDivider: {
+      width: s(120),
+      height: s(4),
+      backgroundColor: Colors.primary,
+      borderRadius: s(2),
+      marginTop: s(24),
+    },
+    headerLabel: {
+      color: Colors.text,
+      fontSize: s(24),
+      fontWeight: '700',
+      letterSpacing: s(2),
+      marginTop: s(20),
+    },
+    section: {
+      marginBottom: s(32),
+    },
+    sectionTitle: {
+      color: Colors.primaryLight,
+      fontSize: s(28),
+      fontWeight: '700',
+      marginBottom: s(16),
+      paddingBottom: s(8),
+      borderBottomWidth: s(2),
+      borderBottomColor: Colors.surfaceLight,
+    },
+    showRow: {
+      flexDirection: 'row',
+      backgroundColor: Colors.surface,
+      borderRadius: s(16),
+      padding: s(20),
+      marginBottom: s(12),
+      alignItems: 'center',
+      borderWidth: s(1),
+      borderColor: Colors.border,
+    },
+    timeColumn: {
+      alignItems: 'center',
+      width: s(120),
+      marginRight: s(20),
+    },
+    timeText: {
+      color: Colors.primaryLight,
+      fontSize: s(22),
+      fontWeight: '600',
+    },
+    timeDivider: {
+      color: Colors.textSecondary,
+      fontSize: s(16),
+      marginVertical: s(2),
+    },
+    showDetails: {
+      flex: 1,
+    },
+    artistName: {
+      color: Colors.text,
+      fontSize: s(26),
+      fontWeight: '700',
+      marginBottom: s(4),
+    },
+    stageName: {
+      color: Colors.textSecondary,
+      fontSize: s(20),
+    },
+    truncationBanner: {
+      alignItems: 'center',
+      backgroundColor: Colors.surface,
+      borderRadius: s(16),
+      paddingVertical: s(20),
+      paddingHorizontal: s(24),
+      marginBottom: s(16),
+      borderWidth: s(1),
+      borderColor: Colors.border,
+    },
+    truncationText: {
+      color: Colors.primaryLight,
+      fontSize: s(24),
+      fontWeight: '700',
+    },
+    truncationSubtext: {
+      color: Colors.textSecondary,
+      fontSize: s(20),
+      marginTop: s(6),
+    },
+    footer: {
+      alignItems: 'center',
+      marginTop: s(32),
+      paddingTop: s(24),
+    },
+    footerDivider: {
+      width: s(80),
+      height: s(3),
+      backgroundColor: Colors.surfaceLight,
+      borderRadius: s(2),
+      marginBottom: s(16),
+    },
+    footerText: {
+      color: Colors.textSecondary,
+      fontSize: s(18),
+      fontWeight: '500',
+    },
+  });
+}

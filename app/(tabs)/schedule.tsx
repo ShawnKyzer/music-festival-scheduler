@@ -75,6 +75,7 @@ export default function ScheduleScreen() {
     isSending,
     previewUri,
     previewVisible,
+    handleViewLayout,
     capturePreview,
     confirmShare,
     cancelPreview,
@@ -270,6 +271,7 @@ export default function ScheduleScreen() {
             festival={festival}
             sections={displaySections}
             dayFilter={dayFilter}
+            onLayout={handleViewLayout}
           />
         </View>
       )}
