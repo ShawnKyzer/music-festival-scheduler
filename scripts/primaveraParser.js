@@ -132,7 +132,7 @@ function summarizeShows(shows) {
  * Parse a `getLineupEvent` GraphQL object into sorted SeedShow rows + counts.
  *
  * Set times are treated as published only when:
- * 1. `event.showDate` is not `false` and `event.showDateTime` is not `false`,
+ * 1. `event.showDate` is not `false` and `event.showDateTime === true`,
  * 2. Not every numeric `dateTimeStartReal` entry is a placeholder slot
  *    (e.g. 12:00 local time for 60 minutes), and
  * 3. The individual entry has both a valid numeric `dateTimeStartReal` and a
@@ -190,7 +190,7 @@ function parseLineupEvent(event) {
       isPlaceholderSlot(/** @type {string} */ (entry.startWall), entry.duration)
     );
   const timesPublished =
-    datesPublished && event.showDateTime !== false && !allPlaceholders;
+    datesPublished && event.showDateTime === true && !allPlaceholders;
 
   /** @type {ParsedSeedShow[]} */
   const shows = rawEntries.map((entry) => {

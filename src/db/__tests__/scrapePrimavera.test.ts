@@ -74,7 +74,7 @@ describe('parseLineupEvent', () => {
     });
   });
 
-  it('drops placeholder noon times even if showDateTime is missing or true when all entries are 12:00 / 60m', () => {
+  it('drops placeholder noon times even if showDateTime is true when all entries are 12:00 / 60m', () => {
     const result = parseLineupEvent({
       timezone: 'Europe/Madrid',
       showDate: true,
@@ -114,6 +114,53 @@ describe('parseLineupEvent', () => {
       withoutDayOrTime: 0,
     });
   });
+
+  it.each([
+    ['null', { showDateTime: null as null }],
+    ['missing', {}],
+  ])(
+    'fails safely on mixed placeholder and non-placeholder slots when showDateTime is %s',
+    (_label, showDateTimeField) => {
+      const result = parseLineupEvent({
+        timezone: 'Europe/Madrid',
+        showDate: true,
+        ...showDateTimeField,
+        artists: [
+          {
+            artistName: 'Placeholder Act',
+            venues: [
+              {
+                duration: 60,
+                dateTimeStartReal: madridSummerMs('2027-06-04T12:00:00'),
+                dateTimeStartHuman: utcNoonMs('2027-06-04'),
+              },
+            ],
+          },
+          {
+            artistName: 'Evening Act',
+            venues: [
+              {
+                duration: 90,
+                dateTimeStartReal: madridSummerMs('2027-06-04T20:00:00'),
+                dateTimeStartHuman: utcNoonMs('2027-06-04'),
+              },
+            ],
+          },
+        ],
+      });
+
+      expect(result.shows).toEqual([
+        { artist: 'Evening Act', day: '2027-06-04', startTime: null, endTime: null },
+        { artist: 'Placeholder Act', day: '2027-06-04', startTime: null, endTime: null },
+      ]);
+      expect(result.summary).toEqual({
+        total: 2,
+        dayOnly: 2,
+        withTime: 0,
+        withoutDayOrTime: 0,
+      });
+    }
+  );
 
   it('emits real set times (including late-night and genuine noon daytime sets) when timetable is published', () => {
     const result = parseLineupEvent({
