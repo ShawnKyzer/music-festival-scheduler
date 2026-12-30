@@ -72,20 +72,19 @@ function festivalDayFromWallClock(isoString) {
 
 /**
  * Primavera's CMS fills unpublished set times with 12:00 local time and a
- * 60-minute duration (or midnight / missing duration). Individual 12:00 sets
- * can be real daytime concerts (e.g. Auditori Rockdelux) once the timetable
- * is published, so this helper is only used to detect lineups where *every*
- * numeric entry is a placeholder.
+ * 60-minute duration (or midnight / missing duration at those placeholder
+ * clock times). Individual 12:00 sets can be real daytime concerts (e.g.
+ * Auditori Rockdelux) once the timetable is published, so this helper is only
+ * used to detect lineups where *every* numeric entry is a placeholder.
  *
  * @param {string} startWall
  * @param {number | null} duration
  * @returns {boolean}
  */
 function isPlaceholderSlot(startWall, duration) {
-  if (duration === null) return true;
-  if (startWall.endsWith('T12:00:00') && duration === 60) return true;
-  if (startWall.endsWith('T00:00:00') && duration === 60) return true;
-  return false;
+  const isPlaceholderTime =
+    startWall.endsWith('T12:00:00') || startWall.endsWith('T00:00:00');
+  return isPlaceholderTime && (duration === null || duration === 60);
 }
 
 /**
@@ -194,11 +193,9 @@ function parseLineupEvent(event) {
 
   /** @type {ParsedSeedShow[]} */
   const shows = rawEntries.map((entry) => {
-    const hasRealTime =
-      timesPublished &&
-      entry.startMs !== null &&
-      entry.startWall !== null &&
-      entry.duration !== null;
+    const hasPublishedStart =
+      timesPublished && entry.startMs !== null && entry.startWall !== null;
+    const hasRealTime = hasPublishedStart && entry.duration !== null;
 
     const startTime = hasRealTime ? entry.startWall : null;
     const endTime = hasRealTime
@@ -210,7 +207,7 @@ function parseLineupEvent(event) {
       if (entry.humanMs !== null) {
         day = wallClock(entry.humanMs, timeZone).slice(0, 10);
       } else if (entry.startWall !== null) {
-        day = hasRealTime
+        day = hasPublishedStart
           ? festivalDayFromWallClock(entry.startWall)
           : entry.startWall.slice(0, 10);
       }

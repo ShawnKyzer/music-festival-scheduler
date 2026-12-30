@@ -384,6 +384,142 @@ describe('parseLineupEvent', () => {
       },
     ]);
   });
+
+  it('uses the 06:00 festival-day boundary for published late-night starts even without a valid duration', () => {
+    const mixedLineup = parseLineupEvent({
+      timezone: 'Europe/Madrid',
+      showDate: true,
+      showDateTime: true,
+      artists: [
+        {
+          artistName: 'Evening Headliner',
+          venues: [
+            {
+              duration: 90,
+              dateTimeStartReal: madridSummerMs('2027-06-04T22:00:00'),
+              dateTimeStartHuman: utcNoonMs('2027-06-04'),
+            },
+          ],
+        },
+        {
+          artistName: 'Late Night Zero Duration',
+          venues: [
+            {
+              duration: 0,
+              dateTimeStartReal: madridSummerMs('2027-06-05T02:30:00'),
+            },
+          ],
+        },
+        {
+          artistName: 'Late Night Missing Duration',
+          venues: [
+            {
+              duration: null,
+              dateTimeStartReal: madridSummerMs('2027-06-05T03:15:00'),
+            },
+          ],
+        },
+      ],
+    });
+    expect(mixedLineup.shows).toEqual([
+      {
+        artist: 'Evening Headliner',
+        day: '2027-06-04',
+        startTime: '2027-06-04T22:00:00',
+        endTime: '2027-06-04T23:30:00',
+      },
+      {
+        artist: 'Late Night Missing Duration',
+        day: '2027-06-04',
+        startTime: null,
+        endTime: null,
+      },
+      {
+        artist: 'Late Night Zero Duration',
+        day: '2027-06-04',
+        startTime: null,
+        endTime: null,
+      },
+    ]);
+    expect(mixedLineup.summary).toEqual({
+      total: 3,
+      dayOnly: 2,
+      withTime: 1,
+      withoutDayOrTime: 0,
+    });
+
+    const singleLateNight = parseLineupEvent({
+      timezone: 'Europe/Madrid',
+      showDate: true,
+      showDateTime: true,
+      artists: [
+        {
+          artistName: 'Solo Late Night',
+          venues: [
+            {
+              duration: 0,
+              dateTimeStartReal: madridSummerMs('2027-06-05T02:30:00'),
+            },
+          ],
+        },
+      ],
+    });
+    expect(singleLateNight.shows).toEqual([
+      {
+        artist: 'Solo Late Night',
+        day: '2027-06-04',
+        startTime: null,
+        endTime: null,
+      },
+    ]);
+  });
+
+  it('retains the calendar date for unpublished midnight placeholders without dateTimeStartHuman', () => {
+    const unpublishedFlag = parseLineupEvent({
+      timezone: 'Europe/Madrid',
+      showDate: true,
+      showDateTime: false,
+      artists: [
+        {
+          artistName: 'Midnight Placeholder',
+          venues: [
+            {
+              duration: 60,
+              dateTimeStartReal: madridSummerMs('2027-06-05T00:00:00'),
+            },
+          ],
+        },
+      ],
+    });
+    expect(unpublishedFlag.shows).toEqual([
+      { artist: 'Midnight Placeholder', day: '2027-06-05', startTime: null, endTime: null },
+    ]);
+
+    const allMidnightPlaceholders = parseLineupEvent({
+      timezone: 'Europe/Madrid',
+      showDate: true,
+      showDateTime: true,
+      artists: [
+        {
+          artistName: 'Midnight Missing Duration',
+          venues: [
+            {
+              duration: null,
+              dateTimeStartReal: madridSummerMs('2027-06-05T00:00:00'),
+            },
+          ],
+        },
+      ],
+    });
+    expect(allMidnightPlaceholders.shows).toEqual([
+      {
+        artist: 'Midnight Missing Duration',
+        day: '2027-06-05',
+        startTime: null,
+        endTime: null,
+      },
+    ]);
+  });
 });
 
 describe('formatSeedModule and formatSummary', () => {
