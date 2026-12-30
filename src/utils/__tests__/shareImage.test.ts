@@ -2,11 +2,14 @@ import {
   SHARE_IMAGE_WIDTH_PX,
   MAX_SHARE_IMAGE_HEIGHT_PX,
   MAX_SHARE_SHOWS,
+  SHARE_LAYOUT,
   normalizePixelRatio,
   scaleShareDimension,
   getShareLayoutWidth,
   getShareMaxLayoutHeight,
   computeCaptureDimensions,
+  estimateWrappedLineCount,
+  estimateShowRowHeightPx,
   limitShareSections,
 } from '../shareImage';
 
@@ -209,5 +212,152 @@ describe('limitShareSections', () => {
     expect(result.includedCount).toBe(0);
     expect(result.omittedCount).toBe(5);
     expect(result.totalCount).toBe(5);
+    expect(result.estimatedHeightPx).toBeLessThanOrEqual(
+      MAX_SHARE_IMAGE_HEIGHT_PX
+    );
+  });
+
+  it('caps fewer than MAX_SHARE_SHOWS entries when long wrapped artist and stage names exceed MAX_SHARE_IMAGE_HEIGHT_PX', () => {
+    const longArtist =
+      'The Extremely Long Festival Supergroup Collaboration Featuring Special Guests Live In Concert';
+    const longStage =
+      'Iberdrola Music Main Outdoor Amphitheater Stage North Pavilion Arena';
+
+    const makeLongShows = (day: number, count: number) =>
+      Array.from({ length: count }, (_, i) => ({
+        id: day * 100 + i,
+        artist: `${longArtist} #${i + 1}`,
+        stageName: longStage,
+        startTime: '2026-07-08T20:00:00',
+      }));
+
+    // 39 shows (< MAX_SHARE_SHOWS = 40) across 4 days with multi-line artist + stage names
+    const input = [
+      { title: 'Wednesday, July 8', data: makeLongShows(1, 10) },
+      { title: 'Thursday, July 9', data: makeLongShows(2, 10) },
+      { title: 'Friday, July 10', data: makeLongShows(3, 10) },
+      { title: 'Saturday, July 11', data: makeLongShows(4, 9) },
+    ];
+
+    const result = limitShareSections(input, {
+      maxShows: MAX_SHARE_SHOWS,
+      maxHeightPx: MAX_SHARE_IMAGE_HEIGHT_PX,
+      headerTitle: 'MAD COOL FESTIVAL 2026',
+      headerSubtitle: 'Jul 8–11, 2026 · Madrid',
+      dayLabel: null,
+      canFilterByDay: true,
+    });
+
+    expect(result.totalCount).toBe(39);
+    expect(result.includedCount).toBeLessThan(39);
+    expect(result.includedCount).toBeGreaterThan(0);
+    expect(result.omittedCount).toBe(39 - result.includedCount);
+    expect(result.estimatedHeightPx).toBeLessThanOrEqual(
+      MAX_SHARE_IMAGE_HEIGHT_PX
+    );
+    const renderedCount = result.sections.reduce(
+      (sum, s) => sum + s.data.length,
+      0
+    );
+    expect(renderedCount).toBe(result.includedCount);
+  });
+
+  it('reserves space for the omission banner at the exact height boundary so banner and footer are never clipped', () => {
+    const show = {
+      artist: 'Short Artist',
+      stageName: 'Main Stage',
+      startTime: '2026-07-08T20:00:00',
+    };
+    const fiveShows = [{ title: 'Day 1', data: Array(5).fill(show) }];
+    const sixShows = [{ title: 'Day 1', data: Array(6).fill(show) }];
+
+    const exactFive = limitShareSections(fiveShows, {
+      maxShows: 40,
+      headerTitle: 'FESTIVAL',
+      headerSubtitle: 'Jul 8 · City',
+      dayLabel: null,
+      canFilterByDay: false,
+    });
+
+    // Set maxHeightPx to fit 5 shows without banner, so adding a 6th show triggers
+    // omission and must drop at least 1 more show to keep the omission banner within maxHeightPx.
+    const tightMaxHeight = exactFive.estimatedHeightPx;
+    const bounded = limitShareSections(sixShows, {
+      maxShows: 40,
+      maxHeightPx: tightMaxHeight,
+      headerTitle: 'FESTIVAL',
+      headerSubtitle: 'Jul 8 · City',
+      dayLabel: null,
+      canFilterByDay: false,
+    });
+
+    expect(bounded.omittedCount).toBeGreaterThanOrEqual(2);
+    expect(bounded.includedCount + bounded.omittedCount).toBe(6);
+    expect(bounded.estimatedHeightPx).toBeLessThanOrEqual(tightMaxHeight);
+  });
+
+  it('does not include empty trailing sections when height budget runs out before the next section', () => {
+    const show = {
+      artist: 'Artist Name',
+      stageName: 'Stage 1',
+      startTime: '2026-07-08T20:00:00',
+    };
+    const input = [
+      { title: 'Day 1', data: [show, show] },
+      { title: 'Day 2', data: [show, show] },
+    ];
+
+    const twoShowsOnly = limitShareSections(
+      [{ title: 'Day 1', data: [show, show] }],
+      {
+        maxShows: 40,
+        headerTitle: 'FEST',
+        headerSubtitle: 'City',
+        dayLabel: null,
+        canFilterByDay: true,
+      }
+    );
+
+    // Budget just enough for Day 1 + banner, not enough for Day 2's first row
+    const result = limitShareSections(input, {
+      maxShows: 40,
+      maxHeightPx: twoShowsOnly.estimatedHeightPx + 180,
+      headerTitle: 'FEST',
+      headerSubtitle: 'City',
+      dayLabel: null,
+      canFilterByDay: true,
+    });
+
+    expect(result.sections.every((s) => s.data.length > 0)).toBe(true);
+    expect(result.estimatedHeightPx).toBeLessThanOrEqual(
+      twoShowsOnly.estimatedHeightPx + 180
+    );
+  });
+});
+
+describe('estimateWrappedLineCount and estimateShowRowHeightPx', () => {
+  it('caps wrapped lines at maxLines and handles newlines and long single words', () => {
+    expect(estimateWrappedLineCount('Muse', 802, 26, 3)).toBe(1);
+    expect(estimateWrappedLineCount('Line 1\nLine 2', 802, 26, 3)).toBe(2);
+    expect(
+      estimateWrappedLineCount('W'.repeat(200), 802, 26, SHARE_LAYOUT.artistMaxLines)
+    ).toBe(SHARE_LAYOUT.artistMaxLines);
+  });
+
+  it('estimates taller rows for wrapped artist and stage names than single-line rows', () => {
+    const shortRow = estimateShowRowHeightPx({
+      artist: 'Muse',
+      stageName: 'Main Stage',
+      startTime: '2026-07-08T20:00:00',
+    });
+    const longRow = estimateShowRowHeightPx({
+      artist:
+        'Very Long Collaborative Artist Name Featuring Multiple Orchestra Members Live',
+      stageName:
+        'Super Long Amphitheater Pavilion Stage Name With Extended Directions',
+      startTime: '2026-07-08T20:00:00',
+    });
+
+    expect(longRow).toBeGreaterThan(shortRow);
   });
 });
