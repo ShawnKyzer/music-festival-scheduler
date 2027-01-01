@@ -65,7 +65,7 @@ music-festival-scheduler/
 
 ### Prerequisites
 
-- [Node.js](https://nodejs.org/) (v18+)
+- [Node.js](https://nodejs.org/) (v22.5+ recommended; v20.19.4+ required by React Native 0.81, v22.5+ required for the test suite)
 - [Expo CLI](https://docs.expo.dev/get-started/installation/) (`npx expo`)
 - iOS Simulator (macOS) or Android Emulator, or the [Expo Go](https://expo.dev/go) app on a physical device
 
