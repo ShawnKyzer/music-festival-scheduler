@@ -16,15 +16,29 @@ export function getDatabase(): Promise<SQLite.SQLiteDatabase> {
   // Cache the in-flight promise, not just the resolved handle, so concurrent
   // callers at startup share a single open + schema init. Otherwise each would
   // see a null handle and race to openDatabaseAsync/CREATE TABLE, which crashes
-  // native prepareAsync with a NullPointerException.
+  // native prepareAsync with a NullPointerException. Clear the cache on failure
+  // so subsequent callers can retry.
   if (!dbPromise) {
-    dbPromise = (async () => {
+    const attempt = (async () => {
       const db = await SQLite.openDatabaseAsync(DB_NAME);
-      await db.execAsync('PRAGMA journal_mode = WAL;');
-      await db.execAsync('PRAGMA foreign_keys = ON;');
-      await initializeSchema(db);
-      return db;
-    })();
+      try {
+        await db.execAsync('PRAGMA journal_mode = WAL;');
+        await db.execAsync('PRAGMA foreign_keys = ON;');
+        await initializeSchema(db);
+        return db;
+      } catch (error) {
+        if (typeof db.closeAsync === 'function') {
+          await db.closeAsync().catch(() => {});
+        }
+        throw error;
+      }
+    })().catch((error) => {
+      if (dbPromise === attempt) {
+        dbPromise = null;
+      }
+      throw error;
+    });
+    dbPromise = attempt;
   }
   return dbPromise;
 }
@@ -72,9 +86,9 @@ async function initializeSchema(database: SQLite.SQLiteDatabase): Promise<void> 
   );
 
   if (count && count.count === 0) {
-    // Fresh install: seed the baseline data (which already includes the V1
-    // schedule corrections) and record user_version atomically so an
-    // interruption cannot leave stages without shows or re-run migrateToV1().
+    // Fresh install: seed the baseline data, which already includes the V1
+    // schedule corrections, atomically with its version marker so any partial
+    // failure rolls back cleanly and can be retried.
     await database.withTransactionAsync(async () => {
       await seedData(database);
       await database.execAsync(`PRAGMA user_version = ${BASELINE_VERSION};`);
@@ -109,61 +123,61 @@ async function runMigrations(database: SQLite.SQLiteDatabase): Promise<void> {
 async function migrateToV1(database: SQLite.SQLiteDatabase): Promise<void> {
   await database.withTransactionAsync(async () => {
     await database.execAsync(`
-      -- ===== Revised set times =====
+    -- ===== Revised set times =====
 
-      -- Wednesday
-      UPDATE shows SET end_time='2026-07-08T22:40:00' WHERE artist='THE WAR ON DRUGS';
-      UPDATE shows SET start_time='2026-07-08T22:40:00' WHERE artist='MOBY';
-      UPDATE shows SET end_time='2026-07-08T23:10:00' WHERE artist='DOGSTAR';
-      UPDATE shows SET end_time='2026-07-08T23:30:00' WHERE artist='MADMADMAD';
+    -- Wednesday
+    UPDATE shows SET end_time='2026-07-08T22:40:00' WHERE artist='THE WAR ON DRUGS';
+    UPDATE shows SET start_time='2026-07-08T22:40:00' WHERE artist='MOBY';
+    UPDATE shows SET end_time='2026-07-08T23:10:00' WHERE artist='DOGSTAR';
+    UPDATE shows SET end_time='2026-07-08T23:30:00' WHERE artist='MADMADMAD';
 
-      -- Thursday
-      UPDATE shows SET start_time='2026-07-09T18:50:00' WHERE artist='RENEÉ RAPP';
-      UPDATE shows SET end_time='2026-07-09T22:45:00' WHERE artist='LORDE';
-      UPDATE shows SET start_time='2026-07-09T22:45:00' WHERE artist='JENNIE';
-      UPDATE shows SET start_time='2026-07-09T18:40:00', end_time='2026-07-09T19:55:00' WHERE artist='CMAT';
-      UPDATE shows SET start_time='2026-07-09T19:55:00', end_time='2026-07-09T21:35:00' WHERE artist='CHARLIE PUTH';
-      UPDATE shows SET start_time='2026-07-09T21:35:00', end_time='2026-07-09T23:10:00' WHERE artist='ZARA LARSSON';
-      UPDATE shows SET start_time='2026-07-09T23:10:00', end_time='2026-07-10T00:50:00' WHERE artist='TEDDY SWIMS';
-      UPDATE shows SET start_time='2026-07-10T00:50:00' WHERE artist='THE BLAZE dj set';
-      UPDATE shows SET end_time='2026-07-10T01:15:00' WHERE artist='FLORENTENES';
+    -- Thursday
+    UPDATE shows SET start_time='2026-07-09T18:50:00' WHERE artist='RENEÉ RAPP';
+    UPDATE shows SET end_time='2026-07-09T22:45:00' WHERE artist='LORDE';
+    UPDATE shows SET start_time='2026-07-09T22:45:00' WHERE artist='JENNIE';
+    UPDATE shows SET start_time='2026-07-09T18:40:00', end_time='2026-07-09T19:55:00' WHERE artist='CMAT';
+    UPDATE shows SET start_time='2026-07-09T19:55:00', end_time='2026-07-09T21:35:00' WHERE artist='CHARLIE PUTH';
+    UPDATE shows SET start_time='2026-07-09T21:35:00', end_time='2026-07-09T23:10:00' WHERE artist='ZARA LARSSON';
+    UPDATE shows SET start_time='2026-07-09T23:10:00', end_time='2026-07-10T00:50:00' WHERE artist='TEDDY SWIMS';
+    UPDATE shows SET start_time='2026-07-10T00:50:00' WHERE artist='THE BLAZE dj set';
+    UPDATE shows SET end_time='2026-07-10T01:15:00' WHERE artist='FLORENTENES';
 
-      -- Friday
-      UPDATE shows SET start_time='2026-07-10T18:55:00', end_time='2026-07-10T20:20:00' WHERE artist='HALSEY';
-      UPDATE shows SET start_time='2026-07-10T20:20:00', end_time='2026-07-10T22:05:00' WHERE artist='PIXIES';
-      UPDATE shows SET start_time='2026-07-10T22:05:00' WHERE artist='KINGS OF LEON';
-      UPDATE shows SET start_time='2026-07-10T19:55:00', end_time='2026-07-10T21:25:00' WHERE artist='HOLLY HUMBERSTONE';
-      UPDATE shows SET start_time='2026-07-10T21:25:00', end_time='2026-07-10T23:05:00' WHERE artist='SIGRID';
-      UPDATE shows SET start_time='2026-07-10T23:05:00', end_time='2026-07-11T00:45:00' WHERE artist='A PERFECT CIRCLE';
-      UPDATE shows SET start_time='2026-07-11T00:45:00' WHERE artist='INTERPOL';
-      UPDATE shows SET end_time='2026-07-11T01:05:00' WHERE artist='MY FIRST TIME';
+    -- Friday
+    UPDATE shows SET start_time='2026-07-10T18:55:00', end_time='2026-07-10T20:20:00' WHERE artist='HALSEY';
+    UPDATE shows SET start_time='2026-07-10T20:20:00', end_time='2026-07-10T22:05:00' WHERE artist='PIXIES';
+    UPDATE shows SET start_time='2026-07-10T22:05:00' WHERE artist='KINGS OF LEON';
+    UPDATE shows SET start_time='2026-07-10T19:55:00', end_time='2026-07-10T21:25:00' WHERE artist='HOLLY HUMBERSTONE';
+    UPDATE shows SET start_time='2026-07-10T21:25:00', end_time='2026-07-10T23:05:00' WHERE artist='SIGRID';
+    UPDATE shows SET start_time='2026-07-10T23:05:00', end_time='2026-07-11T00:45:00' WHERE artist='A PERFECT CIRCLE';
+    UPDATE shows SET start_time='2026-07-11T00:45:00' WHERE artist='INTERPOL';
+    UPDATE shows SET end_time='2026-07-11T01:05:00' WHERE artist='MY FIRST TIME';
 
-      -- Saturday
-      UPDATE shows SET start_time='2026-07-11T18:30:00', end_time='2026-07-11T19:50:00' WHERE artist='JALEN NGONDA';
-      UPDATE shows SET start_time='2026-07-11T19:50:00' WHERE artist='THE BLACK CROWES';
-      UPDATE shows SET start_time='2026-07-11T20:55:00', end_time='2026-07-11T22:30:00' WHERE artist='MATT BERNINGER';
-      UPDATE shows SET end_time='2026-07-12T00:25:00' WHERE artist='OVERPASS';
+    -- Saturday
+    UPDATE shows SET start_time='2026-07-11T18:30:00', end_time='2026-07-11T19:50:00' WHERE artist='JALEN NGONDA';
+    UPDATE shows SET start_time='2026-07-11T19:50:00' WHERE artist='THE BLACK CROWES';
+    UPDATE shows SET start_time='2026-07-11T20:55:00', end_time='2026-07-11T22:30:00' WHERE artist='MATT BERNINGER';
+    UPDATE shows SET end_time='2026-07-12T00:25:00' WHERE artist='OVERPASS';
 
-      -- ===== Relocated act =====
-      -- THE VACCINES moved from Saturday / Stage 2 to Wednesday / Stage 3.
-      UPDATE shows
-        SET stage_id=3, start_time='2026-07-08T23:10:00', end_time='2026-07-09T00:30:00'
-        WHERE artist='THE VACCINES';
+    -- ===== Relocated act =====
+    -- THE VACCINES moved from Saturday / Stage 2 to Wednesday / Stage 3.
+    UPDATE shows
+      SET stage_id=3, start_time='2026-07-08T23:10:00', end_time='2026-07-09T00:30:00'
+      WHERE artist='THE VACCINES';
 
-      -- ===== Newly announced acts =====
-      INSERT INTO shows (artist, description, stage_id, start_time, end_time) VALUES
-        ('LIENS TRES DANGEREUX', 'Performing live at Mad Cool 2026', 4, '2026-07-08T23:30:00', '2026-07-09T01:00:00'),
-        ('CANDELA GOMEZ',        'Performing live at Mad Cool 2026', 4, '2026-07-09T18:35:00', '2026-07-09T20:10:00'),
-        ('COLOR',                'Performing live at Mad Cool 2026', 4, '2026-07-10T01:15:00', '2026-07-10T02:00:00'),
-        ('LINKA MOJA',           'Performing live at Mad Cool 2026', 2, '2026-07-10T18:40:00', '2026-07-10T19:55:00'),
-        ('TAPE VISITORS',        'Performing live at Mad Cool 2026', 4, '2026-07-10T18:35:00', '2026-07-10T20:05:00'),
-        ('BABYLON',              'Performing live at Mad Cool 2026', 4, '2026-07-11T01:05:00', '2026-07-11T02:00:00'),
-        ('LOS BLODY',            'Performing live at Mad Cool 2026', 5, '2026-07-10T19:20:00', '2026-07-10T20:55:00'),
-        ('BAD TOMATO',           'Performing live at Mad Cool 2026', 4, '2026-07-11T18:45:00', '2026-07-11T20:15:00'),
-        ('BREAK THE SENSES',     'Performing live at Mad Cool 2026', 5, '2026-07-11T19:30:00', '2026-07-11T21:05:00'),
-        ('YULIE',                'Performing live at Mad Cool 2026', 5, '2026-07-12T00:25:00', '2026-07-12T01:15:00'),
-        ('KSAL',                 'Performing live at Mad Cool 2026', 5, '2026-07-12T01:15:00', '2026-07-12T02:00:00');
-    `);
+    -- ===== Newly announced acts =====
+    INSERT INTO shows (artist, description, stage_id, start_time, end_time) VALUES
+      ('LIENS TRES DANGEREUX', 'Performing live at Mad Cool 2026', 4, '2026-07-08T23:30:00', '2026-07-09T01:00:00'),
+      ('CANDELA GOMEZ',        'Performing live at Mad Cool 2026', 4, '2026-07-09T18:35:00', '2026-07-09T20:10:00'),
+      ('COLOR',                'Performing live at Mad Cool 2026', 4, '2026-07-10T01:15:00', '2026-07-10T02:00:00'),
+      ('LINKA MOJA',           'Performing live at Mad Cool 2026', 2, '2026-07-10T18:40:00', '2026-07-10T19:55:00'),
+      ('TAPE VISITORS',        'Performing live at Mad Cool 2026', 4, '2026-07-10T18:35:00', '2026-07-10T20:05:00'),
+      ('BABYLON',              'Performing live at Mad Cool 2026', 4, '2026-07-11T01:05:00', '2026-07-11T02:00:00'),
+      ('LOS BLODY',            'Performing live at Mad Cool 2026', 5, '2026-07-10T19:20:00', '2026-07-10T20:55:00'),
+      ('BAD TOMATO',           'Performing live at Mad Cool 2026', 4, '2026-07-11T18:45:00', '2026-07-11T20:15:00'),
+      ('BREAK THE SENSES',     'Performing live at Mad Cool 2026', 5, '2026-07-11T19:30:00', '2026-07-11T21:05:00'),
+      ('YULIE',                'Performing live at Mad Cool 2026', 5, '2026-07-12T00:25:00', '2026-07-12T01:15:00'),
+      ('KSAL',                 'Performing live at Mad Cool 2026', 5, '2026-07-12T01:15:00', '2026-07-12T02:00:00');
+  `);
     await database.execAsync('PRAGMA user_version = 1;');
   });
 }

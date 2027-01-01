@@ -15,7 +15,12 @@ export type UpdatePhase =
   | 'installing'
   | 'error';
 
+export function isAppUpdateSupported(platformOS: string = Platform.OS): boolean {
+  return platformOS === 'android';
+}
+
 export interface UseAppUpdateReturn {
+  isSupported: boolean;
   phase: UpdatePhase;
   latestVersion: string | null;
   downloadProgress: DownloadProgress | null;
@@ -26,6 +31,7 @@ export interface UseAppUpdateReturn {
 }
 
 export function useAppUpdate(): UseAppUpdateReturn {
+  const isSupported = isAppUpdateSupported();
   const [phase, setPhase] = useState<UpdatePhase>('idle');
   const [latestVersion, setLatestVersion] = useState<string | null>(null);
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null);
@@ -44,6 +50,13 @@ export function useAppUpdate(): UseAppUpdateReturn {
 
   const checkForUpdates = useCallback(async () => {
     if (isInFlight.current) return;
+
+    if (!isAppUpdateSupported()) {
+      setErrorMessage('Automatic updates are only supported on Android.');
+      setPhase('error');
+      return;
+    }
+
     isInFlight.current = true;
     setPhase('checking');
     setErrorMessage(null);
@@ -74,7 +87,7 @@ export function useAppUpdate(): UseAppUpdateReturn {
   const downloadAndInstall = useCallback(async () => {
     if (isInFlight.current || !downloadUrlRef.current) return;
 
-    if (Platform.OS !== 'android') {
+    if (!isAppUpdateSupported()) {
       setErrorMessage('Automatic install is only supported on Android.');
       setPhase('error');
       return;
@@ -127,6 +140,7 @@ export function useAppUpdate(): UseAppUpdateReturn {
   }, [reset]);
 
   return {
+    isSupported,
     phase,
     latestVersion,
     downloadProgress,
