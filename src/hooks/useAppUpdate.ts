@@ -6,6 +6,23 @@ import Constants from 'expo-constants';
 import { checkForUpdate } from '../services/updateService';
 import type { DownloadProgress } from '../types';
 
+export const UPDATE_APK_FILENAME = 'update.apk';
+
+export function getUpdateApkUri(): string | null {
+  if (!FileSystem.cacheDirectory) return null;
+  return `${FileSystem.cacheDirectory}${UPDATE_APK_FILENAME}`;
+}
+
+export async function cleanupUpdateApk(uri?: string | null): Promise<void> {
+  const targetUri = uri ?? getUpdateApkUri();
+  if (!targetUri) return;
+  try {
+    await FileSystem.deleteAsync(targetUri, { idempotent: true });
+  } catch {
+    // Best-effort cleanup so filesystem errors never mask update flow or errors.
+  }
+}
+
 export type UpdatePhase =
   | 'idle'
   | 'checking'
@@ -61,6 +78,10 @@ export function useAppUpdate(): UseAppUpdateReturn {
     setPhase('checking');
     setErrorMessage(null);
 
+    if (Platform.OS === 'android') {
+      await cleanupUpdateApk();
+    }
+
     const currentVersion = Constants.expoConfig?.version ?? '0.0.0';
     const result = await checkForUpdate(currentVersion);
 
@@ -93,12 +114,19 @@ export function useAppUpdate(): UseAppUpdateReturn {
       return;
     }
 
+    const localUri = getUpdateApkUri();
+    if (!localUri) {
+      setErrorMessage('Download failed. Please try again.');
+      setPhase('error');
+      return;
+    }
+
     isInFlight.current = true;
     setPhase('downloading');
+    setErrorMessage(null);
     setDownloadProgress({ totalBytes: 0, downloadedBytes: 0, fraction: 0 });
 
-    const localUri = `${FileSystem.cacheDirectory}update.apk`;
-
+    let downloadedUri: string;
     try {
       const downloadResumable = FileSystem.createDownloadResumable(
         downloadUrlRef.current,
@@ -119,10 +147,40 @@ export function useAppUpdate(): UseAppUpdateReturn {
       );
 
       const result = await downloadResumable.downloadAsync();
-      if (!result) throw new Error('Download returned no result');
+      if (!result || !result.uri) {
+        await cleanupUpdateApk(localUri);
+        setDownloadProgress(null);
+        setErrorMessage('Download failed. Please try again.');
+        setPhase('error');
+        isInFlight.current = false;
+        return;
+      }
 
-      setPhase('installing');
-      const contentUri = await FileSystem.getContentUriAsync(result.uri);
+      if (result.status !== 200) {
+        await cleanupUpdateApk(result.uri);
+        if (result.uri !== localUri) {
+          await cleanupUpdateApk(localUri);
+        }
+        setDownloadProgress(null);
+        setErrorMessage(`Download failed (HTTP ${result.status}). Please try again.`);
+        setPhase('error');
+        isInFlight.current = false;
+        return;
+      }
+
+      downloadedUri = result.uri;
+    } catch {
+      await cleanupUpdateApk(localUri);
+      setDownloadProgress(null);
+      setErrorMessage('Download failed. Please try again.');
+      setPhase('error');
+      isInFlight.current = false;
+      return;
+    }
+
+    setPhase('installing');
+    try {
+      const contentUri = await FileSystem.getContentUriAsync(downloadedUri);
       // ACTION_VIEW with the APK MIME type fires the OS package installer on Android 7+.
       // Flags: FLAG_GRANT_READ_URI_PERMISSION (1) | FLAG_ACTIVITY_NEW_TASK (268435456)
       await IntentLauncher.startActivityAsync('android.intent.action.VIEW', {
@@ -130,13 +188,19 @@ export function useAppUpdate(): UseAppUpdateReturn {
         type: 'application/vnd.android.package-archive',
         flags: 1 | 268435456,
       });
-
-      reset();
     } catch {
-      setErrorMessage('Download failed. Please try again.');
+      await cleanupUpdateApk(downloadedUri);
+      if (downloadedUri !== localUri) {
+        await cleanupUpdateApk(localUri);
+      }
+      setDownloadProgress(null);
+      setErrorMessage('Could not launch the installer. Please try again.');
       setPhase('error');
       isInFlight.current = false;
+      return;
     }
+
+    reset();
   }, [reset]);
 
   return {
