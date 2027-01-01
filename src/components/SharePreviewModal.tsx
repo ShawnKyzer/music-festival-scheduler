@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   Modal,
   View,
@@ -8,8 +8,28 @@ import {
   ScrollView,
   StyleSheet,
   ActivityIndicator,
+  type ImageLoadEvent,
 } from 'react-native';
 import { Colors } from '../constants/theme';
+
+export const DEFAULT_PREVIEW_ASPECT_RATIO = 9 / 16;
+
+export function calculateAspectRatio(
+  width: number | undefined,
+  height: number | undefined
+): number | null {
+  if (
+    typeof width !== 'number' ||
+    typeof height !== 'number' ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return null;
+  }
+  return width / height;
+}
 
 interface SharePreviewModalProps {
   visible: boolean;
@@ -26,6 +46,67 @@ export function SharePreviewModal({
   onShare,
   onCancel,
 }: SharePreviewModalProps) {
+  const [measuredImage, setMeasuredImage] = useState<{
+    uri: string;
+    aspectRatio: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!imageUri) {
+      setMeasuredImage(null);
+      return;
+    }
+
+    let cancelled = false;
+
+    const handleSizeSuccess = (width: number, height: number) => {
+      if (cancelled) return;
+      const ratio = calculateAspectRatio(width, height);
+      setMeasuredImage({
+        uri: imageUri,
+        aspectRatio: ratio ?? DEFAULT_PREVIEW_ASPECT_RATIO,
+      });
+    };
+
+    const handleSizeFailure = () => {
+      if (cancelled) return;
+      setMeasuredImage({
+        uri: imageUri,
+        aspectRatio: DEFAULT_PREVIEW_ASPECT_RATIO,
+      });
+    };
+
+    try {
+      Image.getSize(imageUri, handleSizeSuccess, handleSizeFailure);
+    } catch {
+      handleSizeFailure();
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [imageUri]);
+
+  const handleImageLoad = useCallback(
+    (event: ImageLoadEvent) => {
+      if (!imageUri) return;
+      const source = event.nativeEvent?.source;
+      const ratio = calculateAspectRatio(source?.width, source?.height);
+      if (ratio === null) return;
+      setMeasuredImage((prev) =>
+        prev?.uri === imageUri && prev.aspectRatio === ratio
+          ? prev
+          : { uri: imageUri, aspectRatio: ratio }
+      );
+    },
+    [imageUri]
+  );
+
+  const imageAspectRatio =
+    imageUri && measuredImage?.uri === imageUri
+      ? measuredImage.aspectRatio
+      : null;
+
   return (
     <Modal
       visible={visible}
@@ -42,11 +123,12 @@ export function SharePreviewModal({
             contentContainerStyle={styles.scrollContent}
             showsVerticalScrollIndicator
           >
-            {imageUri ? (
+            {imageUri && imageAspectRatio !== null ? (
               <Image
                 source={{ uri: imageUri }}
-                style={styles.image}
+                style={[styles.image, { aspectRatio: imageAspectRatio }]}
                 resizeMode="contain"
+                onLoad={handleImageLoad}
               />
             ) : (
               <View style={styles.loadingContainer}>
@@ -107,6 +189,8 @@ const styles = StyleSheet.create({
     borderBottomColor: Colors.border,
   },
   scrollArea: {
+    flexGrow: 0,
+    flexShrink: 1,
     maxHeight: 500,
   },
   scrollContent: {
@@ -115,7 +199,6 @@ const styles = StyleSheet.create({
   },
   image: {
     width: '100%',
-    aspectRatio: 9 / 16,
     borderRadius: 8,
   },
   loadingContainer: {

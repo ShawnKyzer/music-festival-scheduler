@@ -86,7 +86,7 @@ jest.mock('../../services/updateService', () => ({
   checkForUpdate: (...args: unknown[]) => mockCheckForUpdate(...args),
 }));
 
-import { cleanupUpdateApk, useAppUpdate } from '../useAppUpdate';
+import { cleanupUpdateApk, isAppUpdateSupported, useAppUpdate } from '../useAppUpdate';
 import type { UseAppUpdateReturn } from '../useAppUpdate';
 
 const EXPECTED_APK_URI = 'file:///data/user/0/app/cache/update.apk';
@@ -132,6 +132,22 @@ async function prepareUpdateAvailable() {
   return hook;
 }
 
+describe('isAppUpdateSupported', () => {
+  it('returns true only on android', () => {
+    expect(isAppUpdateSupported('android')).toBe(true);
+    expect(isAppUpdateSupported('ios')).toBe(false);
+    expect(isAppUpdateSupported('web')).toBe(false);
+  });
+
+  it('defaults to Platform.OS', () => {
+    mockPlatform.OS = 'android';
+    expect(isAppUpdateSupported()).toBe(true);
+
+    mockPlatform.OS = 'ios';
+    expect(isAppUpdateSupported()).toBe(false);
+  });
+});
+
 describe('useAppUpdate', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -147,6 +163,34 @@ describe('useAppUpdate', () => {
 
   afterEach(() => {
     activeRender = null;
+  });
+
+  describe('platform support', () => {
+    it('reports isSupported as true on Android and false on iOS', () => {
+      expect(renderUseAppUpdate().current.isSupported).toBe(true);
+
+      mockPlatform.OS = 'ios';
+      expect(renderUseAppUpdate().current.isSupported).toBe(false);
+    });
+
+    it('rejects checkForUpdates on iOS without calling updateService or touching the APK cache', async () => {
+      mockPlatform.OS = 'ios';
+      const hook = renderUseAppUpdate();
+
+      await hook.current.checkForUpdates();
+
+      expect(mockCheckForUpdate).not.toHaveBeenCalled();
+      expect(mockDeleteAsync).not.toHaveBeenCalled();
+      expect(hook.current.phase).toBe('error');
+      expect(hook.current.errorMessage).toBe('Automatic updates are only supported on Android.');
+    });
+
+    it('checks for updates normally on Android', async () => {
+      const hook = await prepareUpdateAvailable();
+
+      expect(mockCheckForUpdate).toHaveBeenCalledWith('1.0.0');
+      expect(hook.current.latestVersion).toBe('1.1.0');
+    });
   });
 
   describe('download HTTP status validation', () => {
@@ -296,22 +340,6 @@ describe('useAppUpdate', () => {
       await hook.current.checkForUpdates();
 
       expect(mockDeleteAsync).toHaveBeenCalledWith(EXPECTED_APK_URI, { idempotent: true });
-      expect(hook.current.phase).toBe('up_to_date');
-    });
-
-    it('does not attempt APK cleanup when checking for updates on iOS', async () => {
-      mockPlatform.OS = 'ios';
-      mockCheckForUpdate.mockResolvedValue({
-        status: 'up_to_date',
-        latestVersion: '1.0.0',
-        downloadUrl: null,
-        error: null,
-      });
-
-      const hook = renderUseAppUpdate();
-      await hook.current.checkForUpdates();
-
-      expect(mockDeleteAsync).not.toHaveBeenCalled();
       expect(hook.current.phase).toBe('up_to_date');
     });
 

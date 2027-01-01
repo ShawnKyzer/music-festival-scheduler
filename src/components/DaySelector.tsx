@@ -1,8 +1,9 @@
 import React from 'react';
 import { View, Text, StyleSheet, Pressable } from 'react-native';
 import { Colors } from '../constants/theme';
+import { ALL_DAYS } from '../utils/schedule';
 
-export const ALL_DAYS = 'all';
+export { ALL_DAYS };
 
 interface DaySelectorProps {
   days: string[];

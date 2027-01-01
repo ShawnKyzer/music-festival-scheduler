@@ -13,47 +13,26 @@ import { useFocusEffect } from 'expo-router';
 import { Colors } from '../../src/constants/theme';
 import { useFestival } from '../../src/context/FestivalContext';
 import { getSchedule, removeFromSchedule } from '../../src/db/queries';
-import { festivalDay } from '../../src/utils/festivalDay';
 import { formatSetTime, formatVenue } from '../../src/utils/format';
-import { ALL_DAYS } from '../../src/components/DaySelector';
+import {
+  ALL_DAYS,
+  ScheduleSection,
+  filterSectionsByDay,
+  getScheduleDays,
+  groupScheduleByDay,
+  resolveSelectedDay,
+} from '../../src/utils/schedule';
+import {
+  findOverlappingArtists,
+  formatOverlapWarning,
+} from '../../src/utils/scheduleOverlaps';
 import { ShareableSchedule } from '../../src/components/ShareableSchedule';
 import { SharePreviewModal } from '../../src/components/SharePreviewModal';
 import { useShareSchedule } from '../../src/hooks/useShareSchedule';
-import type { ScheduleEntry } from '../../src/types';
-
-interface Section {
-  title: string;
-  data: ScheduleEntry[];
-}
-
-const SET_TIME_TBA_TITLE = 'Set Time TBA';
 
 function openYouTubeMusic(artist: string) {
   const query = encodeURIComponent(artist);
   Linking.openURL(`https://music.youtube.com/search?q=${query}`);
-}
-
-function formatSectionTitle(dateStr: string): string {
-  const date = new Date(dateStr + 'T12:00:00');
-  return date.toLocaleDateString([], {
-    weekday: 'long',
-    month: 'long',
-    day: 'numeric',
-  });
-}
-
-// Shows without a published set time (sorted last by the query) go into a
-// trailing "Set Time TBA" section.
-function groupByDay(entries: ScheduleEntry[]): Section[] {
-  const map = new Map<string, ScheduleEntry[]>();
-  for (const entry of entries) {
-    const title = entry.startTime
-      ? formatSectionTitle(festivalDay(entry.startTime))
-      : SET_TIME_TBA_TITLE;
-    if (!map.has(title)) map.set(title, []);
-    map.get(title)!.push(entry);
-  }
-  return Array.from(map.entries()).map(([title, data]) => ({ title, data }));
 }
 
 function formatDayPill(dateStr: string): { short: string; date: string } {
@@ -66,7 +45,7 @@ function formatDayPill(dateStr: string): { short: string; date: string } {
 
 export default function ScheduleScreen() {
   const { festival } = useFestival();
-  const [allSections, setAllSections] = useState<Section[]>([]);
+  const [allSections, setAllSections] = useState<ScheduleSection[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedDay, setSelectedDay] = useState<string>(ALL_DAYS);
   const {
@@ -75,29 +54,31 @@ export default function ScheduleScreen() {
     isSending,
     previewUri,
     previewVisible,
+    handleViewLayout,
     capturePreview,
     confirmShare,
     cancelPreview,
   } = useShareSchedule(festival.name);
 
   // Extract unique days from schedule (shows with a published set time only)
-  const scheduleDays = useMemo(() => {
-    const daySet = new Set<string>();
-    for (const section of allSections) {
-      for (const entry of section.data) {
-        if (entry.startTime) daySet.add(festivalDay(entry.startTime));
-      }
-    }
-    return Array.from(daySet).sort();
-  }, [allSections]);
+  const scheduleDays = useMemo(() => getScheduleDays(allSections), [allSections]);
 
-  // Filter sections by selected day
-  const displaySections = useMemo(() => {
-    if (selectedDay === ALL_DAYS) return allSections;
-    return allSections.filter((s) =>
-      s.data.some((entry) => entry.startTime && festivalDay(entry.startTime) === selectedDay)
-    );
-  }, [allSections, selectedDay]);
+  // Fall back to ALL_DAYS if the selected day no longer has any saved shows
+  const activeDay = useMemo(
+    () => resolveSelectedDay(selectedDay, scheduleDays),
+    [selectedDay, scheduleDays]
+  );
+
+  // Filter sections by active day
+  const displaySections = useMemo(
+    () => filterSectionsByDay(allSections, activeDay),
+    [allSections, activeDay]
+  );
+
+  const overlapsByShowId = useMemo(
+    () => findOverlappingArtists(allSections.flatMap((s) => s.data)),
+    [allSections]
+  );
 
   const displayShowCount = displaySections.reduce((sum, s) => sum + s.data.length, 0);
   const totalShowCount = allSections.reduce((sum, s) => sum + s.data.length, 0);
@@ -108,9 +89,18 @@ export default function ScheduleScreen() {
     setSelectedDay(ALL_DAYS);
   }, [festival.id]);
 
+  useEffect(() => {
+    if (!loading && selectedDay !== activeDay) {
+      setSelectedDay(activeDay);
+    }
+  }, [loading, selectedDay, activeDay]);
+
   const loadSchedule = useCallback(async () => {
     const entries = await getSchedule(festival.id);
-    setAllSections(groupByDay(entries));
+    const nextSections = groupScheduleByDay(entries);
+    const nextDays = getScheduleDays(nextSections);
+    setAllSections(nextSections);
+    setSelectedDay((prev) => resolveSelectedDay(prev, nextDays));
     setLoading(false);
   }, [festival.id]);
 
@@ -128,7 +118,7 @@ export default function ScheduleScreen() {
     [loadSchedule]
   );
 
-  const dayFilter = selectedDay === ALL_DAYS ? null : selectedDay;
+  const dayFilter = activeDay === ALL_DAYS ? null : activeDay;
 
   const handleShare = useCallback(async () => {
     await capturePreview(dayFilter, displayShowCount);
@@ -148,16 +138,16 @@ export default function ScheduleScreen() {
       {hasShows && scheduleDays.length > 1 && (
         <View style={styles.daySelector}>
           <Pressable
-            style={[styles.dayPill, selectedDay === ALL_DAYS && styles.dayPillActive]}
+            style={[styles.dayPill, activeDay === ALL_DAYS && styles.dayPillActive]}
             onPress={() => setSelectedDay(ALL_DAYS)}
           >
-            <Text style={[styles.dayPillText, selectedDay === ALL_DAYS && styles.dayPillTextActive]}>
+            <Text style={[styles.dayPillText, activeDay === ALL_DAYS && styles.dayPillTextActive]}>
               All
             </Text>
           </Pressable>
           {scheduleDays.map((day) => {
             const label = formatDayPill(day);
-            const isActive = selectedDay === day;
+            const isActive = activeDay === day;
             return (
               <Pressable
                 key={day}
@@ -201,45 +191,59 @@ export default function ScheduleScreen() {
         renderSectionHeader={({ section }) => (
           <Text style={styles.sectionHeader}>{section.title}</Text>
         )}
-        renderItem={({ item }) => (
-          <View style={styles.card}>
-            <View style={styles.timeBadge}>
-              {item.startTime ? (
-                <>
-                  <Text style={styles.timeText}>{formatSetTime(item.startTime)}</Text>
-                  <Text style={styles.timeDivider}>-</Text>
-                  <Text style={styles.timeText}>{formatSetTime(item.endTime)}</Text>
-                </>
-              ) : (
-                <Text style={styles.timeText}>TBA</Text>
-              )}
-            </View>
-            <View style={styles.details}>
-              <Text style={styles.artist}>{item.artist}</Text>
-              <View style={styles.venueRow}>
-                <Ionicons name="location" size={13} color={Colors.accent} />
-                <Text style={styles.venue}>
-                  {formatVenue(item.stageName, item.stageLocation)}
-                </Text>
+        renderItem={({ item }) => {
+          const conflictWarning = formatOverlapWarning(overlapsByShowId.get(item.showId));
+          return (
+            <View style={[styles.card, conflictWarning ? styles.cardConflict : undefined]}>
+              <View style={styles.timeBadge}>
+                {item.startTime ? (
+                  <>
+                    <Text style={styles.timeText}>{formatSetTime(item.startTime)}</Text>
+                    <Text style={styles.timeDivider}>-</Text>
+                    <Text style={styles.timeText}>{formatSetTime(item.endTime)}</Text>
+                  </>
+                ) : (
+                  <Text style={styles.timeText}>TBA</Text>
+                )}
+              </View>
+              <View style={styles.details}>
+                <Text style={styles.artist}>{item.artist}</Text>
+                <View style={styles.venueRow}>
+                  <Ionicons name="location" size={13} color={Colors.accent} />
+                  <Text style={styles.venue}>
+                    {formatVenue(item.stageName, item.stageLocation)}
+                  </Text>
+                </View>
+                {conflictWarning && (
+                  <View style={styles.conflictRow}>
+                    <Ionicons
+                      name="warning"
+                      size={13}
+                      color={Colors.warning}
+                      style={styles.conflictIcon}
+                    />
+                    <Text style={styles.conflictText}>{conflictWarning}</Text>
+                  </View>
+                )}
+                <Pressable
+                  style={styles.ytMusicButton}
+                  onPress={() => openYouTubeMusic(item.artist)}
+                  hitSlop={4}
+                >
+                  <Ionicons name="musical-note" size={14} color={Colors.accent} />
+                  <Text style={styles.ytMusicText}>Listen on YouTube Music</Text>
+                </Pressable>
               </View>
               <Pressable
-                style={styles.ytMusicButton}
-                onPress={() => openYouTubeMusic(item.artist)}
-                hitSlop={4}
+                style={styles.removeButton}
+                onPress={() => handleRemove(item.showId)}
+                hitSlop={8}
               >
-                <Ionicons name="musical-note" size={14} color={Colors.accent} />
-                <Text style={styles.ytMusicText}>Listen on YouTube Music</Text>
+                <Ionicons name="close-circle" size={24} color={Colors.accent} />
               </Pressable>
             </View>
-            <Pressable
-              style={styles.removeButton}
-              onPress={() => handleRemove(item.showId)}
-              hitSlop={8}
-            >
-              <Ionicons name="close-circle" size={24} color={Colors.accent} />
-            </Pressable>
-          </View>
-        )}
+          );
+        }}
         contentContainerStyle={styles.list}
         ListEmptyComponent={
           hasShows ? (
@@ -270,6 +274,7 @@ export default function ScheduleScreen() {
             festival={festival}
             sections={displaySections}
             dayFilter={dayFilter}
+            onLayout={handleViewLayout}
           />
         </View>
       )}
@@ -318,6 +323,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
   },
+  cardConflict: {
+    borderColor: Colors.warning,
+  },
   timeBadge: {
     alignItems: 'center',
     width: 64,
@@ -350,6 +358,21 @@ const styles = StyleSheet.create({
   venue: {
     color: Colors.textSecondary,
     fontSize: 12,
+  },
+  conflictRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 4,
+    marginTop: 4,
+  },
+  conflictIcon: {
+    marginTop: 1,
+  },
+  conflictText: {
+    color: Colors.warning,
+    fontSize: 12,
+    fontWeight: '600',
+    flex: 1,
   },
   ytMusicButton: {
     flexDirection: 'row',
