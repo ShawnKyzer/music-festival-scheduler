@@ -22,6 +22,10 @@ import {
   groupScheduleByDay,
   resolveSelectedDay,
 } from '../../src/utils/schedule';
+import {
+  findOverlappingArtists,
+  formatOverlapWarning,
+} from '../../src/utils/scheduleOverlaps';
 import { ShareableSchedule } from '../../src/components/ShareableSchedule';
 import { SharePreviewModal } from '../../src/components/SharePreviewModal';
 import { useShareSchedule } from '../../src/hooks/useShareSchedule';
@@ -50,6 +54,7 @@ export default function ScheduleScreen() {
     isSending,
     previewUri,
     previewVisible,
+    handleViewLayout,
     capturePreview,
     confirmShare,
     cancelPreview,
@@ -68,6 +73,11 @@ export default function ScheduleScreen() {
   const displaySections = useMemo(
     () => filterSectionsByDay(allSections, activeDay),
     [allSections, activeDay]
+  );
+
+  const overlapsByShowId = useMemo(
+    () => findOverlappingArtists(allSections.flatMap((s) => s.data)),
+    [allSections]
   );
 
   const displayShowCount = displaySections.reduce((sum, s) => sum + s.data.length, 0);
@@ -181,45 +191,59 @@ export default function ScheduleScreen() {
         renderSectionHeader={({ section }) => (
           <Text style={styles.sectionHeader}>{section.title}</Text>
         )}
-        renderItem={({ item }) => (
-          <View style={styles.card}>
-            <View style={styles.timeBadge}>
-              {item.startTime ? (
-                <>
-                  <Text style={styles.timeText}>{formatSetTime(item.startTime)}</Text>
-                  <Text style={styles.timeDivider}>-</Text>
-                  <Text style={styles.timeText}>{formatSetTime(item.endTime)}</Text>
-                </>
-              ) : (
-                <Text style={styles.timeText}>TBA</Text>
-              )}
-            </View>
-            <View style={styles.details}>
-              <Text style={styles.artist}>{item.artist}</Text>
-              <View style={styles.venueRow}>
-                <Ionicons name="location" size={13} color={Colors.accent} />
-                <Text style={styles.venue}>
-                  {formatVenue(item.stageName, item.stageLocation)}
-                </Text>
+        renderItem={({ item }) => {
+          const conflictWarning = formatOverlapWarning(overlapsByShowId.get(item.showId));
+          return (
+            <View style={[styles.card, conflictWarning ? styles.cardConflict : undefined]}>
+              <View style={styles.timeBadge}>
+                {item.startTime ? (
+                  <>
+                    <Text style={styles.timeText}>{formatSetTime(item.startTime)}</Text>
+                    <Text style={styles.timeDivider}>-</Text>
+                    <Text style={styles.timeText}>{formatSetTime(item.endTime)}</Text>
+                  </>
+                ) : (
+                  <Text style={styles.timeText}>TBA</Text>
+                )}
+              </View>
+              <View style={styles.details}>
+                <Text style={styles.artist}>{item.artist}</Text>
+                <View style={styles.venueRow}>
+                  <Ionicons name="location" size={13} color={Colors.accent} />
+                  <Text style={styles.venue}>
+                    {formatVenue(item.stageName, item.stageLocation)}
+                  </Text>
+                </View>
+                {conflictWarning && (
+                  <View style={styles.conflictRow}>
+                    <Ionicons
+                      name="warning"
+                      size={13}
+                      color={Colors.warning}
+                      style={styles.conflictIcon}
+                    />
+                    <Text style={styles.conflictText}>{conflictWarning}</Text>
+                  </View>
+                )}
+                <Pressable
+                  style={styles.ytMusicButton}
+                  onPress={() => openYouTubeMusic(item.artist)}
+                  hitSlop={4}
+                >
+                  <Ionicons name="musical-note" size={14} color={Colors.accent} />
+                  <Text style={styles.ytMusicText}>Listen on YouTube Music</Text>
+                </Pressable>
               </View>
               <Pressable
-                style={styles.ytMusicButton}
-                onPress={() => openYouTubeMusic(item.artist)}
-                hitSlop={4}
+                style={styles.removeButton}
+                onPress={() => handleRemove(item.showId)}
+                hitSlop={8}
               >
-                <Ionicons name="musical-note" size={14} color={Colors.accent} />
-                <Text style={styles.ytMusicText}>Listen on YouTube Music</Text>
+                <Ionicons name="close-circle" size={24} color={Colors.accent} />
               </Pressable>
             </View>
-            <Pressable
-              style={styles.removeButton}
-              onPress={() => handleRemove(item.showId)}
-              hitSlop={8}
-            >
-              <Ionicons name="close-circle" size={24} color={Colors.accent} />
-            </Pressable>
-          </View>
-        )}
+          );
+        }}
         contentContainerStyle={styles.list}
         ListEmptyComponent={
           hasShows ? (
@@ -250,6 +274,7 @@ export default function ScheduleScreen() {
             festival={festival}
             sections={displaySections}
             dayFilter={dayFilter}
+            onLayout={handleViewLayout}
           />
         </View>
       )}
@@ -298,6 +323,9 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: Colors.border,
   },
+  cardConflict: {
+    borderColor: Colors.warning,
+  },
   timeBadge: {
     alignItems: 'center',
     width: 64,
@@ -330,6 +358,21 @@ const styles = StyleSheet.create({
   venue: {
     color: Colors.textSecondary,
     fontSize: 12,
+  },
+  conflictRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 4,
+    marginTop: 4,
+  },
+  conflictIcon: {
+    marginTop: 1,
+  },
+  conflictText: {
+    color: Colors.warning,
+    fontSize: 12,
+    fontWeight: '600',
+    flex: 1,
   },
   ytMusicButton: {
     flexDirection: 'row',

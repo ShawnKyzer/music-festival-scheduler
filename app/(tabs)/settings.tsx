@@ -25,6 +25,7 @@ function ProgressBar({ fraction }: { fraction: number }) {
 
 export default function SettingsScreen() {
   const {
+    isSupported: isUpdateSupported,
     phase,
     latestVersion,
     downloadProgress,
@@ -46,63 +47,67 @@ export default function SettingsScreen() {
         <Text style={styles.version}>Version {currentVersion}</Text>
       </View>
 
-      {/* Updates section */}
-      <Text style={styles.sectionHeader}>Updates</Text>
-      <View style={styles.card}>
-        <Pressable
-          style={[styles.button, isCheckBusy && styles.buttonDisabled]}
-          onPress={phase === 'idle' || phase === 'error' || phase === 'up_to_date' ? checkForUpdates : undefined}
-          disabled={isCheckBusy}
-        >
-          {phase === 'checking' ? (
-            <ActivityIndicator size="small" color={Colors.text} />
-          ) : (
-            <>
-              <Ionicons name="cloud-download-outline" size={18} color={Colors.text} />
-              <Text style={styles.buttonText}>Check for Updates</Text>
-            </>
-          )}
-        </Pressable>
-
-        {/* Status area */}
-        {phase === 'up_to_date' && (
-          <Text style={styles.successText}>
-            You&apos;re up to date (v{latestVersion})
-          </Text>
-        )}
-
-        {phase === 'update_available' && (
-          <View style={styles.updateAvailableContainer}>
-            <Text style={styles.updateAvailableText}>
-              Update available: v{latestVersion}
-            </Text>
-            <Pressable style={styles.installButton} onPress={downloadAndInstall}>
-              <Ionicons name="download-outline" size={18} color={Colors.text} />
-              <Text style={styles.buttonText}>Download &amp; Install</Text>
+      {/* Updates section (Android APK updater only) */}
+      {isUpdateSupported && (
+        <>
+          <Text style={styles.sectionHeader}>Updates</Text>
+          <View style={styles.card}>
+            <Pressable
+              style={[styles.button, isCheckBusy && styles.buttonDisabled]}
+              onPress={phase === 'idle' || phase === 'error' || phase === 'up_to_date' ? checkForUpdates : undefined}
+              disabled={isCheckBusy}
+            >
+              {phase === 'checking' ? (
+                <ActivityIndicator size="small" color={Colors.text} />
+              ) : (
+                <>
+                  <Ionicons name="cloud-download-outline" size={18} color={Colors.text} />
+                  <Text style={styles.buttonText}>Check for Updates</Text>
+                </>
+              )}
             </Pressable>
-          </View>
-        )}
 
-        {phase === 'downloading' && downloadProgress && (
-          <View style={styles.progressWrapper}>
-            <Text style={styles.statusText}>Downloading update…</Text>
-            <ProgressBar fraction={downloadProgress.fraction} />
-          </View>
-        )}
+            {/* Status area */}
+            {phase === 'up_to_date' && (
+              <Text style={styles.successText}>
+                You&apos;re up to date (v{latestVersion})
+              </Text>
+            )}
 
-        {phase === 'installing' && (
-          <Text style={styles.statusText}>Preparing install…</Text>
-        )}
+            {phase === 'update_available' && (
+              <View style={styles.updateAvailableContainer}>
+                <Text style={styles.updateAvailableText}>
+                  Update available: v{latestVersion}
+                </Text>
+                <Pressable style={styles.installButton} onPress={downloadAndInstall}>
+                  <Ionicons name="download-outline" size={18} color={Colors.text} />
+                  <Text style={styles.buttonText}>Download &amp; Install</Text>
+                </Pressable>
+              </View>
+            )}
 
-        {phase === 'error' && (
-          <View style={styles.errorContainer}>
-            <Text style={styles.errorText}>{errorMessage}</Text>
-            <Pressable onPress={reset} hitSlop={8}>
-              <Text style={styles.retryText}>Dismiss</Text>
-            </Pressable>
+            {phase === 'downloading' && downloadProgress && (
+              <View style={styles.progressWrapper}>
+                <Text style={styles.statusText}>Downloading update…</Text>
+                <ProgressBar fraction={downloadProgress.fraction} />
+              </View>
+            )}
+
+            {phase === 'installing' && (
+              <Text style={styles.statusText}>Preparing install…</Text>
+            )}
+
+            {phase === 'error' && (
+              <View style={styles.errorContainer}>
+                <Text style={styles.errorText}>{errorMessage}</Text>
+                <Pressable onPress={reset} hitSlop={8}>
+                  <Text style={styles.retryText}>Dismiss</Text>
+                </Pressable>
+              </View>
+            )}
           </View>
-        )}
-      </View>
+        </>
+      )}
     </View>
   );
 }
