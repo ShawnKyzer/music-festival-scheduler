@@ -40,8 +40,10 @@ export interface ScheduleEntry {
 }
 
 // A lineup row as scraped, before it is inserted into the database.
+// `day` (YYYY-MM-DD) may be announced before set times are published.
 export interface SeedShow {
   artist: string;
+  day?: string | null;
   startTime: string | null;
   endTime: string | null;
 }
