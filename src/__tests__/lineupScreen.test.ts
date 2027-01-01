@@ -70,6 +70,13 @@ jest.mock('react', () => {
       }
     },
     useMemo: <T,>(fn: () => T) => fn(),
+    useRef: <T,>(initial: T) => {
+      const idx = stateCursor++;
+      if (!(idx in stateValues)) {
+        stateValues[idx] = { current: initial };
+      }
+      return stateValues[idx] as { current: T };
+    },
     useCallback: <T extends (...args: never[]) => unknown>(fn: T) => fn,
   };
 });
@@ -87,6 +94,11 @@ jest.mock('react-native', () => ({
 
 jest.mock('@expo/vector-icons', () => ({
   Ionicons: () => null,
+}));
+
+jest.mock('expo-router', () => ({
+  useFocusEffect: (effect: () => void | (() => void)) =>
+    (jest.requireMock('react') as typeof import('react')).useEffect(effect, [effect]),
 }));
 
 jest.mock('../context/FestivalContext', () => ({
