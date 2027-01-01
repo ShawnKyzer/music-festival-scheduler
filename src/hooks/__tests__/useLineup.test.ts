@@ -265,7 +265,7 @@ describe('useLineup', () => {
 
   beforeEach(() => {
     runtime = createHookRuntime();
-    jest.clearAllMocks();
+    jest.resetAllMocks();
 
     scheduledInDb = new Map([
       [1, new Set<number>()],
@@ -518,6 +518,120 @@ describe('useLineup', () => {
 
     expect(hook.current.scheduledIds.has(SHOW_1.id)).toBe(true);
     expect(hook.current.isRefreshingScheduledIds).toBe(false);
+    hook.unmount();
+  });
+
+  it('re-reads scheduledIds when an earlier toggle completes during a pending focus refresh after another show was removed externally', async () => {
+    const hook = runtime.mount<UseLineupResult>(() => useLineup(1));
+    await flushPromises();
+
+    // Start with SHOW_2 scheduled
+    await hook.current.handleToggle(SHOW_2.id);
+    expect(hook.current.scheduledIds.has(SHOW_2.id)).toBe(true);
+
+    // Start an in-flight toggle adding SHOW_1 before blurring
+    let resolveAdd!: () => void;
+    mockAddToSchedule.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveAdd = () => {
+            scheduledInDb.get(1)!.add(SHOW_1.id);
+            resolve();
+          };
+        })
+    );
+    const togglePromise = hook.current.handleToggle(SHOW_1.id);
+
+    // Blur to My Schedule and remove SHOW_2 externally while SHOW_1 toggle is still pending
+    hook.blur();
+    scheduledInDb.get(1)!.delete(SHOW_2.id);
+
+    // Defer both the initial focus read (stale pre-toggle snapshot) and the follow-up re-read
+    let resolveStaleRead!: (ids: Set<number>) => void;
+    let resolveReread!: (ids: Set<number>) => void;
+    mockGetScheduledShowIds
+      .mockImplementationOnce(
+        () =>
+          new Promise<Set<number>>((resolve) => {
+            resolveStaleRead = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise<Set<number>>((resolve) => {
+            resolveReread = resolve;
+          })
+      );
+
+    hook.focus();
+    expect(hook.current.isRefreshingScheduledIds).toBe(true);
+
+    // Earlier toggle for SHOW_1 completes while the focus refresh read is still pending
+    resolveAdd();
+    await togglePromise;
+    expect(hook.current.scheduledIds.has(SHOW_1.id)).toBe(true);
+    expect(hook.current.isRefreshingScheduledIds).toBe(true);
+
+    // Stale focus read resolves; hook must keep refreshing and trigger a re-read
+    resolveStaleRead(new Set());
+    await flushPromises();
+    expect(hook.current.isRefreshingScheduledIds).toBe(true);
+
+    // Tapping SHOW_2 before the re-read finishes must still be gated (no no-op delete)
+    mockAddToSchedule.mockClear();
+    mockRemoveFromSchedule.mockClear();
+    await hook.current.handleToggle(SHOW_2.id);
+    expect(mockRemoveFromSchedule).not.toHaveBeenCalled();
+    expect(mockAddToSchedule).not.toHaveBeenCalled();
+
+    // Follow-up re-read resolves with authoritative DB state ({SHOW_1})
+    resolveReread(new Set(scheduledInDb.get(1)));
+    await flushPromises();
+
+    expect(hook.current.isRefreshingScheduledIds).toBe(false);
+    expect(hook.current.scheduledIds.has(SHOW_1.id)).toBe(true);
+    expect(hook.current.scheduledIds.has(SHOW_2.id)).toBe(false);
+
+    // First tap on SHOW_2 adds it instead of performing a no-op delete
+    await hook.current.handleToggle(SHOW_2.id);
+    expect(mockRemoveFromSchedule).not.toHaveBeenCalled();
+    expect(mockAddToSchedule).toHaveBeenCalledWith(SHOW_2.id);
+    expect(hook.current.scheduledIds.has(SHOW_2.id)).toBe(true);
+    hook.unmount();
+  });
+
+  it('reconciles with DB when an earlier toggle settles after a focus refresh already completed', async () => {
+    const hook = runtime.mount<UseLineupResult>(() => useLineup(1));
+    await flushPromises();
+
+    // Start an in-flight toggle adding SHOW_1 before blurring
+    let resolveAdd!: () => void;
+    mockAddToSchedule.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveAdd = resolve;
+        })
+    );
+    const togglePromise = hook.current.handleToggle(SHOW_1.id);
+
+    // Blur, update DB externally (SHOW_2 present, SHOW_1 absent), and refocus
+    hook.blur();
+    scheduledInDb.get(1)!.add(SHOW_2.id);
+    hook.focus();
+    await flushPromises();
+
+    expect(hook.current.isRefreshingScheduledIds).toBe(false);
+    expect(hook.current.scheduledIds.has(SHOW_2.id)).toBe(true);
+    expect(hook.current.scheduledIds.has(SHOW_1.id)).toBe(false);
+
+    // Pre-blur toggle resolves late; hook reconciles with authoritative DB state
+    resolveAdd();
+    await togglePromise;
+    await flushPromises();
+
+    expect(hook.current.isRefreshingScheduledIds).toBe(false);
+    expect(hook.current.scheduledIds.has(SHOW_1.id)).toBe(false);
+    expect(hook.current.scheduledIds.has(SHOW_2.id)).toBe(true);
     hook.unmount();
   });
 });

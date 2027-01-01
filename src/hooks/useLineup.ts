@@ -33,6 +33,7 @@ export function useLineup(festivalId: number, allDays: string = 'all'): UseLineu
   festivalIdRef.current = festivalId;
 
   const scheduledIdsRef = useRef<Set<number>>(scheduledIds);
+  const isFocusedRef = useRef(false);
   const isRefreshingRef = useRef(true);
   const refreshSeqRef = useRef(0);
   const mutationSeqRef = useRef(0);
@@ -68,34 +69,43 @@ export function useLineup(festivalId: number, allDays: string = 'all'): UseLineu
     };
   }, [festivalId, selectedDay, allDays]);
 
+  const refreshScheduledIds = useCallback(async (targetFestivalId: number) => {
+    const refreshSeq = ++refreshSeqRef.current;
+    isRefreshingRef.current = true;
+    setIsRefreshingScheduledIds(true);
+
+    try {
+      while (true) {
+        const startMutationSeq = mutationSeqRef.current;
+        const ids = await getScheduledShowIds(targetFestivalId);
+        if (refreshSeq !== refreshSeqRef.current || !isFocusedRef.current) {
+          return;
+        }
+        if (mutationSeqRef.current !== startMutationSeq) {
+          continue;
+        }
+        scheduledIdsRef.current = ids;
+        setScheduledIds(ids);
+        return;
+      }
+    } finally {
+      if (refreshSeq === refreshSeqRef.current) {
+        isRefreshingRef.current = false;
+        setIsRefreshingScheduledIds(false);
+      }
+    }
+  }, []);
+
   useFocusEffect(
     useCallback(() => {
-      let cancelled = false;
-      const refreshSeq = ++refreshSeqRef.current;
-      const startMutationSeq = mutationSeqRef.current;
-      isRefreshingRef.current = true;
-      setIsRefreshingScheduledIds(true);
-
-      (async () => {
-        try {
-          const ids = await getScheduledShowIds(festivalId);
-          if (cancelled || refreshSeq !== refreshSeqRef.current) return;
-          if (mutationSeqRef.current !== startMutationSeq) return;
-          scheduledIdsRef.current = ids;
-          setScheduledIds(ids);
-        } finally {
-          if (!cancelled && refreshSeq === refreshSeqRef.current) {
-            isRefreshingRef.current = false;
-            setIsRefreshingScheduledIds(false);
-          }
-        }
-      })();
+      isFocusedRef.current = true;
+      void refreshScheduledIds(festivalId);
 
       return () => {
-        cancelled = true;
+        isFocusedRef.current = false;
         refreshSeqRef.current += 1;
       };
-    }, [festivalId])
+    }, [festivalId, refreshScheduledIds])
   );
 
   const handleToggle = useCallback(async (showId: number) => {
@@ -104,6 +114,7 @@ export function useLineup(festivalId: number, allDays: string = 'all'): UseLineu
     }
 
     const activeFestivalId = festivalIdRef.current;
+    const startRefreshSeq = refreshSeqRef.current;
     const wasScheduled = scheduledIdsRef.current.has(showId);
     pendingTogglesRef.current.add(showId);
     mutationSeqRef.current += 1;
@@ -128,10 +139,18 @@ export function useLineup(festivalId: number, allDays: string = 'all'): UseLineu
       }
       scheduledIdsRef.current = next;
       setScheduledIds(next);
+
+      if (
+        refreshSeqRef.current !== startRefreshSeq &&
+        isFocusedRef.current &&
+        !isRefreshingRef.current
+      ) {
+        await refreshScheduledIds(activeFestivalId);
+      }
     } finally {
       pendingTogglesRef.current.delete(showId);
     }
-  }, []);
+  }, [refreshScheduledIds]);
 
   return {
     days,
