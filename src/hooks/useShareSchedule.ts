@@ -1,9 +1,64 @@
 import { useRef, useCallback, useState } from 'react';
-import { Alert } from 'react-native';
-import { View } from 'react-native';
+import {
+  Alert,
+  PixelRatio,
+  Platform,
+  View,
+  type LayoutChangeEvent,
+} from 'react-native';
 import { captureRef } from 'react-native-view-shot';
 import * as Sharing from 'expo-sharing';
 import { addShareHistory } from '../db/queries';
+import { computeCaptureDimensions } from '../utils/shareImage';
+
+interface LayoutSize {
+  width: number;
+  height: number;
+}
+
+const MEASURE_TIMEOUT_MS = 250;
+
+function isValidLayout(layout: LayoutSize | null): layout is LayoutSize {
+  return (
+    layout !== null &&
+    Number.isFinite(layout.width) &&
+    layout.width > 0 &&
+    Number.isFinite(layout.height) &&
+    layout.height > 0
+  );
+}
+
+function resolveViewLayout(
+  view: View,
+  fallbackLayout: LayoutSize | null
+): Promise<LayoutSize | null> {
+  if (typeof view.measure !== 'function') {
+    return Promise.resolve(fallbackLayout);
+  }
+
+  return new Promise((resolve) => {
+    let settled = false;
+    const finish = (layout: LayoutSize | null) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(layout);
+    };
+
+    const timer = setTimeout(() => {
+      finish(fallbackLayout);
+    }, MEASURE_TIMEOUT_MS);
+
+    try {
+      view.measure((_x, _y, width, height) => {
+        const measured = { width, height };
+        finish(isValidLayout(measured) ? measured : fallbackLayout);
+      });
+    } catch {
+      finish(fallbackLayout);
+    }
+  });
+}
 
 interface UseShareScheduleResult {
   viewRef: React.RefObject<View | null>;
@@ -11,6 +66,7 @@ interface UseShareScheduleResult {
   isSending: boolean;
   previewUri: string | null;
   previewVisible: boolean;
+  handleViewLayout: (event: LayoutChangeEvent) => void;
   capturePreview: (dayFilter: string | null, showCount: number) => Promise<void>;
   confirmShare: () => Promise<void>;
   cancelPreview: () => void;
@@ -18,11 +74,19 @@ interface UseShareScheduleResult {
 
 export function useShareSchedule(festivalName: string): UseShareScheduleResult {
   const viewRef = useRef<View | null>(null);
+  const layoutRef = useRef<LayoutSize | null>(null);
   const [isCapturing, setIsCapturing] = useState(false);
   const [isSending, setIsSending] = useState(false);
   const [previewUri, setPreviewUri] = useState<string | null>(null);
   const [previewVisible, setPreviewVisible] = useState(false);
   const pendingRef = useRef<{ dayFilter: string | null; showCount: number } | null>(null);
+
+  const handleViewLayout = useCallback((event: LayoutChangeEvent) => {
+    const { width, height } = event.nativeEvent.layout;
+    if (isValidLayout({ width, height })) {
+      layoutRef.current = { width, height };
+    }
+  }, []);
 
   const capturePreview = useCallback(
     async (dayFilter: string | null, showCount: number): Promise<void> => {
@@ -44,11 +108,25 @@ export function useShareSchedule(festivalName: string): UseShareScheduleResult {
           return;
         }
 
+        const layout = await resolveViewLayout(viewRef.current, layoutRef.current);
+        if (!isValidLayout(layout)) {
+          Alert.alert('Error', 'Could not capture the schedule image.');
+          return;
+        }
+
+        const captureDimensions = computeCaptureDimensions({
+          layoutWidth: layout.width,
+          layoutHeight: layout.height,
+          pixelRatio: PixelRatio.get(),
+          platform: Platform.OS,
+        });
+
         const uri = await captureRef(viewRef, {
           format: 'png',
           quality: 1.0,
           result: 'tmpfile',
-          width: 1080,
+          width: captureDimensions.width,
+          height: captureDimensions.height,
         });
 
         pendingRef.current = { dayFilter, showCount };
@@ -107,6 +185,7 @@ export function useShareSchedule(festivalName: string): UseShareScheduleResult {
     isSending,
     previewUri,
     previewVisible,
+    handleViewLayout,
     capturePreview,
     confirmShare,
     cancelPreview,

@@ -16,15 +16,29 @@ export function getDatabase(): Promise<SQLite.SQLiteDatabase> {
   // Cache the in-flight promise, not just the resolved handle, so concurrent
   // callers at startup share a single open + schema init. Otherwise each would
   // see a null handle and race to openDatabaseAsync/CREATE TABLE, which crashes
-  // native prepareAsync with a NullPointerException.
+  // native prepareAsync with a NullPointerException. Clear the cache on failure
+  // so subsequent callers can retry.
   if (!dbPromise) {
-    dbPromise = (async () => {
+    const attempt = (async () => {
       const db = await SQLite.openDatabaseAsync(DB_NAME);
-      await db.execAsync('PRAGMA journal_mode = WAL;');
-      await db.execAsync('PRAGMA foreign_keys = ON;');
-      await initializeSchema(db);
-      return db;
-    })();
+      try {
+        await db.execAsync('PRAGMA journal_mode = WAL;');
+        await db.execAsync('PRAGMA foreign_keys = ON;');
+        await initializeSchema(db);
+        return db;
+      } catch (error) {
+        if (typeof db.closeAsync === 'function') {
+          await db.closeAsync().catch(() => {});
+        }
+        throw error;
+      }
+    })().catch((error) => {
+      if (dbPromise === attempt) {
+        dbPromise = null;
+      }
+      throw error;
+    });
+    dbPromise = attempt;
   }
   return dbPromise;
 }
@@ -73,9 +87,12 @@ async function initializeSchema(database: SQLite.SQLiteDatabase): Promise<void> 
 
   if (count && count.count === 0) {
     // Fresh install: seed the baseline data, which already includes the V1
-    // schedule corrections.
-    await seedData(database);
-    await database.execAsync(`PRAGMA user_version = ${BASELINE_VERSION};`);
+    // schedule corrections, atomically with its version marker so any partial
+    // failure rolls back cleanly and can be retried.
+    await database.withTransactionAsync(async () => {
+      await seedData(database);
+      await database.execAsync(`PRAGMA user_version = ${BASELINE_VERSION};`);
+    });
   }
 
   // Apply pending migrations in place, preserving the user's saved shows (the
@@ -91,7 +108,6 @@ async function runMigrations(database: SQLite.SQLiteDatabase): Promise<void> {
 
   if (version < 1) {
     await migrateToV1(database);
-    await database.execAsync('PRAGMA user_version = 1;');
   }
 
   if (version < 2) {
@@ -105,7 +121,8 @@ async function runMigrations(database: SQLite.SQLiteDatabase): Promise<void> {
 // announced opener/closer acts. Rows are matched by artist so existing shows
 // keep their id, which means anything the user already saved stays saved.
 async function migrateToV1(database: SQLite.SQLiteDatabase): Promise<void> {
-  await database.execAsync(`
+  await database.withTransactionAsync(async () => {
+    await database.execAsync(`
     -- ===== Revised set times =====
 
     -- Wednesday
@@ -161,6 +178,8 @@ async function migrateToV1(database: SQLite.SQLiteDatabase): Promise<void> {
       ('YULIE',                'Performing live at Mad Cool 2026', 5, '2026-07-12T00:25:00', '2026-07-12T01:15:00'),
       ('KSAL',                 'Performing live at Mad Cool 2026', 5, '2026-07-12T01:15:00', '2026-07-12T02:00:00');
   `);
+    await database.execAsync('PRAGMA user_version = 1;');
+  });
 }
 
 // Migration 2: multi-festival support.

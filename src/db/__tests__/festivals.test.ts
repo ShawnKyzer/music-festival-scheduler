@@ -11,9 +11,15 @@ import type * as QueriesModule from '../queries';
 
 type Params = Array<string | number | null>;
 
+let failNextExec: ((sql: string) => boolean) | null = null;
+
 function adapt(db: DatabaseSync) {
   return {
     execAsync: async (sql: string): Promise<void> => {
+      if (failNextExec?.(sql)) {
+        failNextExec = null;
+        throw new Error('Simulated crash during execAsync');
+      }
       db.exec(sql);
     },
     runAsync: async (sql: string, params: Params = []) => {
@@ -95,7 +101,51 @@ function createV1Install(db: DatabaseSync): void {
   `);
 }
 
+// Schema and a slice of data from before V1 (user_version = 0).
+function createV0Install(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE stages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      location TEXT NOT NULL
+    );
+    CREATE TABLE shows (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      artist TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      stage_id INTEGER NOT NULL,
+      start_time TEXT NOT NULL,
+      end_time TEXT NOT NULL,
+      FOREIGN KEY (stage_id) REFERENCES stages(id)
+    );
+    CREATE TABLE schedule (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      show_id INTEGER NOT NULL UNIQUE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      FOREIGN KEY (show_id) REFERENCES shows(id)
+    );
+    CREATE TABLE share_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      day_filter TEXT,
+      show_count INTEGER NOT NULL,
+      shared_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    INSERT INTO stages (name, location) VALUES
+      ('Stage 1 - Region of Madrid', 'Iberdrola Music - Main Area'),
+      ('Stage 2 - Orange', 'Iberdrola Music - North Area'),
+      ('Stage 3 - The Loop Iberdrola', 'Iberdrola Music - East Area'),
+      ('Stage 4 - Mahou Cinco Estrellas', 'Iberdrola Music - South Area'),
+      ('Stage 5 - Mahou Reserva', 'Iberdrola Music - West Area');
+    INSERT INTO shows (artist, description, stage_id, start_time, end_time) VALUES
+      ('FOO FIGHTERS', 'Rock', 1, '2026-07-08T22:00:00', '2026-07-09T00:30:00'),
+      ('MOBY', 'Electronic', 2, '2026-07-08T22:30:00', '2026-07-09T00:30:00'),
+      ('THE VACCINES', 'Indie rock', 2, '2026-07-11T21:00:00', '2026-07-11T22:20:00');
+    INSERT INTO schedule (show_id) VALUES (1), (3);
+  `);
+}
+
 afterEach(() => {
+  failNextExec = null;
   mockDb.close();
 });
 
@@ -209,5 +259,84 @@ describe('upgrading a V1 (Mad Cool only) install', () => {
     expect(mockDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
     expect(mockDb.prepare('PRAGMA foreign_keys').get()).toEqual({ foreign_keys: 1 });
     await expect(addToSchedule(999_999)).rejects.toThrow(/FOREIGN KEY/);
+  });
+});
+
+describe('recovery from interrupted initialization and migration', () => {
+  beforeEach(() => {
+    mockDb = new DatabaseSync(':memory:');
+  });
+
+  it('recovers cleanly when fresh seeding is interrupted after stages, before shows', async () => {
+    failNextExec = (sql) => sql.includes('INSERT INTO shows');
+    await expect(launchApp().getFestivals()).rejects.toThrow('Simulated crash during execAsync');
+
+    expect(mockDb.prepare('SELECT COUNT(*) as count FROM stages').get()).toEqual({ count: 0 });
+    expect(mockDb.prepare('SELECT COUNT(*) as count FROM shows').get()).toEqual({ count: 0 });
+    expect(mockDb.prepare('PRAGMA user_version').get()).toEqual({ user_version: 0 });
+
+    const { getFestivals, getAllShows, getAllStages } = launchApp();
+    const [primavera, madCool] = await getFestivals();
+
+    expect(await getAllStages(madCool.id)).toHaveLength(5);
+    expect(await getAllShows(madCool.id)).toHaveLength(83);
+    expect(await getAllShows(primavera.id)).toHaveLength(PRIMAVERA_2027_SHOWS.length);
+    expect(mockDb.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 });
+    expect(mockDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('recovers cleanly when fresh seeding is interrupted after shows, before user_version = 1', async () => {
+    failNextExec = (sql) => /PRAGMA\s+user_version\s*=\s*1/i.test(sql);
+    await expect(launchApp().getFestivals()).rejects.toThrow('Simulated crash during execAsync');
+
+    expect(mockDb.prepare('SELECT COUNT(*) as count FROM stages').get()).toEqual({ count: 0 });
+    expect(mockDb.prepare('SELECT COUNT(*) as count FROM shows').get()).toEqual({ count: 0 });
+    expect(mockDb.prepare('PRAGMA user_version').get()).toEqual({ user_version: 0 });
+
+    const { getFestivals, getAllShows } = launchApp();
+    const [primavera, madCool] = await getFestivals();
+
+    const madCoolShows = await getAllShows(madCool.id);
+    expect(madCoolShows).toHaveLength(83);
+    expect(new Set(madCoolShows.map((s) => s.artist)).size).toBe(83);
+    expect(await getAllShows(primavera.id)).toHaveLength(PRIMAVERA_2027_SHOWS.length);
+    expect(mockDb.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 });
+    expect(mockDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
+  });
+
+  it('recovers cleanly when migration 1 is interrupted before user_version = 1', async () => {
+    createV0Install(mockDb);
+
+    failNextExec = (sql) => /PRAGMA\s+user_version\s*=\s*1/i.test(sql);
+    await expect(launchApp().getFestivals()).rejects.toThrow('Simulated crash during execAsync');
+
+    // Entire V1 migration rolled back: original 3 shows untouched, user_version still 0.
+    expect(mockDb.prepare('SELECT COUNT(*) as count FROM shows').get()).toEqual({ count: 3 });
+    expect(
+      mockDb.prepare("SELECT stage_id, start_time FROM shows WHERE artist = 'THE VACCINES'").get()
+    ).toEqual({ stage_id: 2, start_time: '2026-07-11T21:00:00' });
+    expect(mockDb.prepare('PRAGMA user_version').get()).toEqual({ user_version: 0 });
+
+    const { getFestivals, getAllShows, getSchedule } = launchApp();
+    const [primavera, madCool] = await getFestivals();
+
+    const madCoolShows = await getAllShows(madCool.id);
+    // 3 pre-existing V0 shows + 11 newly announced V1 acts = 14 (no duplicates).
+    expect(madCoolShows).toHaveLength(14);
+    expect(new Set(madCoolShows.map((s) => s.artist)).size).toBe(14);
+    expect(madCoolShows.find((s) => s.artist === 'THE VACCINES')).toMatchObject({
+      stageId: 3,
+      startTime: '2026-07-08T23:10:00',
+    });
+    expect(madCoolShows.find((s) => s.artist === 'MOBY')).toMatchObject({
+      startTime: '2026-07-08T22:40:00',
+    });
+    expect((await getSchedule(madCool.id)).map((e) => [e.showId, e.artist])).toEqual([
+      [1, 'FOO FIGHTERS'],
+      [3, 'THE VACCINES'],
+    ]);
+    expect(await getAllShows(primavera.id)).toHaveLength(PRIMAVERA_2027_SHOWS.length);
+    expect(mockDb.prepare('PRAGMA user_version').get()).toEqual({ user_version: 2 });
+    expect(mockDb.prepare('PRAGMA foreign_key_check').all()).toEqual([]);
   });
 });
