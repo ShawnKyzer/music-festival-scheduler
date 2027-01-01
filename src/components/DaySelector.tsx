@@ -27,6 +27,9 @@ export function DaySelector({ days, selectedDay, onSelect, showAll = false }: Da
         <Pressable
           style={[styles.pill, allActive && styles.pillActive]}
           onPress={() => onSelect(ALL_DAYS)}
+          accessibilityRole="button"
+          accessibilityLabel={`All days, ${days.length} ${days.length === 1 ? 'day' : 'days'}`}
+          accessibilityState={{ selected: allActive }}
         >
           <Text style={[styles.dayName, allActive && styles.labelActive]}>All</Text>
           <Text style={[styles.dayDate, allActive && styles.labelActive]}>
@@ -42,6 +45,9 @@ export function DaySelector({ days, selectedDay, onSelect, showAll = false }: Da
             key={day}
             style={[styles.pill, isActive && styles.pillActive]}
             onPress={() => onSelect(day)}
+            accessibilityRole="button"
+            accessibilityLabel={`${label.name} ${label.date}`}
+            accessibilityState={{ selected: isActive }}
           >
             <Text style={[styles.dayName, isActive && styles.labelActive]}>{label.name}</Text>
             <Text style={[styles.dayDate, isActive && styles.labelActive]}>{label.date}</Text>

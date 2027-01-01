@@ -235,6 +235,8 @@ export default function ScheduleScreen() {
               style={styles.removeButton}
               onPress={() => handleRemove(item.showId)}
               hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={`Remove ${item.artist} from schedule`}
             >
               <Ionicons name="close-circle" size={24} color={Colors.accent} />
             </Pressable>
